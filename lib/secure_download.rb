@@ -341,12 +341,18 @@ module SecureDownload
   end
 
   # Remembers a verified download and the sources that checked it, so that
-  # `trust.rb confirm` can credit them later. A problem with the trust list
+  # `trust.rb confirm` can credit them later. Warns when every one of those
+  # sources still has score zero, i.e. the result rests entirely on sources
+  # that have never been cleared. A problem with the trust list
   # is reported but never turns a successful verification into a failure.
   def record_verification(spec, path, name, sha256, checkers)
     store = TrustStore.new
     store.record_verification(sha256: sha256, name: name, tool: spec.name, path: File.expand_path(path),
                               checkers: checkers)
+    if checkers.all? { |c| store.score(c["id"]).zero? }
+      warn_line "none of the #{checkers.size} sources that checked this download has a score in your " \
+                "web of trust yet"
+    end
     pending = store.uncredited(sha256).size
     if pending.zero?
       log "  You already confirmed this download; all #{checkers.size} sources are credited for it."

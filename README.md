@@ -381,6 +381,10 @@ How it works:
 - Scores are shown by `trust.rb` and next to each source in `--sources`
   (`cleared 3x`). They are a record for you only: **no check becomes less
   strict because a source has a high score.**
+- If every source that checked a download still has score zero, the script
+  prints a warning after `VERIFIED`. The download has passed all checks; the
+  warning only tells you that none of those sources has been cleared by you
+  before. Expect it on your first runs.
 
 The list is a YAML file at `~/.local/share/secure-download/trust.yml`
 (`$XDG_DATA_HOME` is honoured; `$SECURE_DOWNLOAD_TRUST` overrides the path).
