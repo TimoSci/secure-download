@@ -362,6 +362,9 @@ ruby trust.rb confirm ~/Downloads/ubuntu-24.04.3-live-server-amd64.iso
 
 ruby trust.rb            # sources and their scores
 ruby trust.rb pending    # verified downloads you have not confirmed yet
+
+# A source lost your trust: drop it and its score
+ruby trust.rb remove pgpkeys.eu
 ```
 
 How it works:
@@ -381,6 +384,11 @@ How it works:
 - Scores are shown by `trust.rb` and next to each source in `--sources`
   (`cleared 3x`). They are a record for you only: **no check becomes less
   strict because a source has a high score.**
+- `remove` takes the source's name as shown in the list. When several
+  sources share a name (for example a key source and a signature source on
+  the same site), it lists their ids and you remove by id instead. A removed
+  source starts again from zero: downloads you confirmed earlier do not count
+  for it any more, only ones you confirm from then on.
 - If every source that checked a download still has score zero, the script
   prints a warning after `VERIFIED`. The download has passed all checks; the
   warning only tells you that none of those sources has been cleared by you
@@ -388,8 +396,7 @@ How it works:
 
 The list is a YAML file at `~/.local/share/secure-download/trust.yml`
 (`$XDG_DATA_HOME` is honoured; `$SECURE_DOWNLOAD_TRUST` overrides the path).
-There is no command to lower a score or drop a source; edit the file if a
-source loses your trust. If the list cannot be read or written, verification
+If the list cannot be read or written, verification
 still succeeds and prints a warning.
 
 ## Files

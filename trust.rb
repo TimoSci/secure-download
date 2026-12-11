@@ -11,10 +11,15 @@
 #   ruby trust.rb                    # sources and their scores
 #   ruby trust.rb pending            # verified downloads not confirmed yet
 #   ruby trust.rb confirm FILE...    # "I tried this download and it works"
+#   ruby trust.rb remove SOURCE...   # drop a source and its score from the list
 #
 # The download is recognised by its SHA-256, so it may have been moved or
 # renamed since it was verified, but it must be unchanged. A download credits
 # each source only once, however often it is verified or confirmed.
+#
+# remove takes a source's name as shown in the list, or the id printed below
+# the name when several sources share that name. A removed source starts
+# again from zero: downloads confirmed earlier do not count for it any more.
 #
 # Scores are a personal record. They are shown by `--sources` but never make
 # a verification less strict.
@@ -73,6 +78,22 @@ rescue TrustError => e
   false
 end
 
+def remove(store, term)
+  ids = store.find_sources(term)
+  raise TrustError, "#{term}: no such source in the trust list" if ids.empty?
+  if ids.size > 1
+    raise TrustError, "#{term}: #{ids.size} sources have this name; remove by id instead:\n" +
+                      ids.map { |id| "  #{id}  (#{store.sources[id]["role"]})" }.join("\n")
+  end
+
+  entry = store.remove(ids.first)
+  log "removed #{entry["name"]} (#{entry["role"]}, score #{entry["score"]})\n  #{ids.first}"
+  true
+rescue TrustError => e
+  failed_line e.message
+  false
+end
+
 begin
   store = TrustStore.new
   case ARGV.first
@@ -81,8 +102,11 @@ begin
   when "confirm"
     abort "Usage: #{$PROGRAM_NAME} confirm FILE..." if ARGV.size < 2
     exit(ARGV.drop(1).map { |f| confirm(store, f) }.all? ? 0 : 1)
+  when "remove"
+    abort "Usage: #{$PROGRAM_NAME} remove SOURCE..." if ARGV.size < 2
+    exit(ARGV.drop(1).map { |t| remove(store, t) }.all? ? 0 : 1)
   else
-    abort "Usage: #{$PROGRAM_NAME} [list | pending | confirm FILE...]"
+    abort "Usage: #{$PROGRAM_NAME} [list | pending | confirm FILE... | remove SOURCE...]"
   end
 rescue TrustError => e
   failed_line e.message

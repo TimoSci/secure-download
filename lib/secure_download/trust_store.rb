@@ -70,6 +70,19 @@ module SecureDownload
       credited
     end
 
+    # Ids of the sources in the list whose id or display name equals the term.
+    def find_sources(term) = sources.select { |id, s| id == term || s["name"] == term }.keys
+
+    # Drops a source and its score from the list. Returns the removed entry,
+    # or nil if there is none with this id. Downloads already confirmed stay
+    # credited, so they cannot give the source its score back; only downloads
+    # confirmed from now on count for it again.
+    def remove(id)
+      entry = sources.delete(id) or return nil
+      save
+      entry
+    end
+
     private
 
     def now = Time.now.utc.iso8601
