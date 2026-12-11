@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # Shared building blocks for the verification scripts in this directory
-# (prysm_verify.rb, ubuntu_verify.rb): logging, the additive YAML config,
+# (prysm_verify.rb, ubuntu_verify.rb, bitcoin_verify.rb): logging, the additive YAML config,
 # HTTPS-only fetching, isolated GnuPG keyrings, signature and SHA-256 helpers.
 #
 # A script describes itself with a SecureDownload::Spec, then does
@@ -250,16 +250,25 @@ module SecureDownload
     abort "gpg not found on PATH" unless system("gpg", "--version", out: File::NULL, err: File::NULL)
   end
 
+  # --no-autostart: importing and verifying need no gpg-agent, and starting
+  # one in a temporary home can stall for seconds (its socket path is too
+  # long) and leaves a daemon behind.
   def gpg(home, *args)
-    Open3.capture3("gpg", "--homedir", home, "--batch", "--no-tty", "--no-auto-key-retrieve", *args)
+    Open3.capture3("gpg", "--homedir", home, "--batch", "--no-tty", "--no-autostart", "--no-auto-key-retrieve",
+                   *args)
   end
 
   # Fetches the public key from every key source into its own GnuPG home under
   # workdir. Returns { source_name => gnupg_home } for the sources that served
   # a key with the given fingerprint, after enforcing min_key_sources and
   # min_key_source_operators. `fetch` is called as fetch.(src, vars) and
-  # returns the key material.
-  def fetch_keyrings(cfg, vars, workdir, fingerprint, fetch: method(:fetch_source))
+  # returns the key material. A source serving an expired copy of the key
+  # (keyservers can lag behind an extended expiry date) does not count; a
+  # copy showing the key as revoked is fatal. With a label (for tools that
+  # check several keys) only warnings and one summary line are printed,
+  # prefixed with it.
+  def fetch_keyrings(cfg, vars, workdir, fingerprint, fetch: method(:fetch_source), label: nil)
+    prefix = label ? "#{label}: " : ""
     homes = {}
     operators = []
     cfg["key_sources"].each do |src|
@@ -267,7 +276,9 @@ module SecureDownload
       begin
         key_material = fetch.call(src, vars)
       rescue StandardError => e
-        source_unavailable(src, e)
+        raise VerificationError, "required source #{name} unavailable (#{e.message})" if src["required"]
+
+        warn_line "#{prefix}#{name}: unavailable (#{e.message})"
         next
       end
 
@@ -279,14 +290,22 @@ module SecureDownload
       gpg(home, "--import-options", "import-clean", "--import", key_file)
       out, = gpg(home, "--with-colons", "--fingerprint", fingerprint)
       fprs = out.lines.select { |l| l.start_with?("fpr:") }.map { |l| l.split(":")[9] }
-      if fprs.include?(fingerprint)
-        ok "#{name}: serves key #{fingerprint}"
+      # Field 2 of the "pub" record: "e" expired, "r" revoked.
+      validity = out.lines.find { |l| l.start_with?("pub:") }.to_s.split(":")[1]
+      if fprs.include?(fingerprint) && validity == "r"
+        raise VerificationError, "key #{fingerprint} is REVOKED according to #{name}"
+      elsif fprs.include?(fingerprint) && validity == "e"
+        raise VerificationError, "required key source #{name} serves an expired copy of the key" if src["required"]
+
+        warn_line "#{prefix}#{name}: serves an expired copy of the key"
+      elsif fprs.include?(fingerprint)
+        ok "#{name}: serves key #{fingerprint}" unless label
         homes[name] = home
         operators << src["operator"]
       elsif src["required"]
         raise VerificationError, "required key source #{name} did not serve the pinned key"
       else
-        warn_line "#{name}: did not serve the pinned key"
+        warn_line "#{prefix}#{name}: did not serve the pinned key"
       end
     end
 
@@ -300,23 +319,46 @@ module SecureDownload
       raise VerificationError,
             "key sources span only #{operators.size} operator(s) (#{operators.join(", ")}); need #{min_operators}"
     end
-    ok "#{homes.size} sources from #{operators.size} independent operators agree (#{operators.join(", ")})"
+    ok "#{prefix}#{label ? "key #{fingerprint} served by " : ""}#{homes.size} sources from " \
+       "#{operators.size} independent operators#{label ? "" : " agree"} (#{operators.join(", ")})"
 
     homes
   end
 
-  # True if the detached signature sig_path over file is a good signature made
-  # by the key with the given primary fingerprint, using the keyring in home.
-  # Signatures by other keys in the same file are ignored.
-  def signed_by?(home, sig_path, file, fingerprint)
+  # Checks the detached signature sig_path over file against the key with the
+  # given primary fingerprint, using the keyring in home (which should hold
+  # only that key). Signatures by other keys in the same file are ignored.
+  #   :good     a good signature by a currently valid key
+  #   :stale    the signature is correct, but this copy of the key (or of its
+  #             signing subkey) has expired
+  #   :bad      a wrong signature, or the key is revoked
+  #   :missing  no signature by this key
+  def signature_status(home, sig_path, file, fingerprint)
     out, = gpg(home, "--status-fd", "1", "--verify", sig_path, file)
     status = out.lines.select { |l| l.start_with?("[GNUPG:] ") }.map(&:split)
+    return :bad if status.any? { |f| %w[BADSIG REVKEYSIG].include?(f[1]) }
+
+    # VALIDSIG <signing-fpr> ... <primary-fpr> (last field)
+    signing = status.select { |f| f[1] == "VALIDSIG" && f.last == fingerprint }.map { |f| f[2] }
+    return :missing if signing.empty?
+
     # GOODSIG <key id or fingerprint of the signing (sub)key> <user id>
     good = status.select { |f| f[1] == "GOODSIG" }.map { |f| f[2] }
-    # VALIDSIG <signing-fpr> ... <primary-fpr> (last field)
-    status.any? do |f|
-      f[1] == "VALIDSIG" && f.last == fingerprint && good.any? { |id| f[2].end_with?(id) }
+    signing.any? { |fpr| good.any? { |id| fpr.end_with?(id) } } ? :good : :stale
+  end
+
+  # Splits a file of several ASCII-armored detached signatures into one file
+  # per signature and returns their paths. Needed because GnuPG stops at the
+  # first signature whose key is not in the keyring.
+  def split_signatures(sig_path)
+    blocks = File.read(sig_path).scan(/^-----BEGIN PGP SIGNATURE-----$.*?^-----END PGP SIGNATURE-----$/m)
+    blocks.each_with_index.map do |block, i|
+      "#{sig_path}.#{i}".tap { |path| File.write(path, "#{block}\n") }
     end
+  end
+
+  def signed_by?(home, sig_path, file, fingerprint)
+    signature_status(home, sig_path, file, fingerprint) == :good
   end
 
   # --- Web of trust -----------------------------------------------------------
@@ -370,4 +412,18 @@ module SecureDownload
   # --- Hashing ----------------------------------------------------------------
 
   def sha256_file(path) = Digest::SHA256.file(path).hexdigest
+
+  # Parses SHA256SUMS content ("<hash>  <name>" or "<hash> *<name>" per line)
+  # into { file_name => sha256 }.
+  def parse_sha256sums(text)
+    text.each_line(chomp: true).with_object({}) do |line, sums|
+      next if line.strip.empty?
+
+      m = line.match(/\A(\h{64}) [ *](.+)\z/) or raise VerificationError, "malformed SHA256SUMS line: #{line.inspect}"
+      hash = m[1].downcase
+      raise VerificationError, "conflicting entries for #{m[2]}" if sums.fetch(m[2], hash) != hash
+
+      sums[m[2]] = hash
+    end
+  end
 end

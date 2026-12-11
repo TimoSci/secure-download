@@ -3,7 +3,7 @@
 
 # Your personal web of trust for the verification scripts in this directory.
 #
-# prysm_verify.rb and ubuntu_verify.rb record every download they verify,
+# prysm_verify.rb, ubuntu_verify.rb and bitcoin_verify.rb record every download they verify,
 # together with the sources that checked it (fingerprint pages, key sources,
 # signature and checksum sources). After you have tried a download and found
 # that it works, confirm it here: each source that checked it gains one point.

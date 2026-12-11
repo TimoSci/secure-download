@@ -1,0 +1,37 @@
+# Extra sources for bitcoin_verify.rb.
+#
+# Copy to ~/.config/bitcoin-verify/config.yml (or pass --config PATH, or set
+# BITCOIN_VERIFY_CONFIG). Everything here is ADDED to the built-in default
+# sources; defaults cannot be removed and thresholds can only be raised.
+# Run `ruby bitcoin_verify.rb --sources` to see the effective configuration.
+#
+# Each source has a unique "name" and exactly one of:
+#   url:   HTTPS URL
+#   file:  local path (~ is expanded)
+# Optional "required: true" makes the run fail if that source is unavailable
+# (by default unavailable sources are skipped with a warning).
+
+key_sources:
+  # A key source locates ONE builder's key. Placeholders: {builder} (the name
+  # used in the script's BUILDERS list) and {fingerprint}.
+  # Key sources need an "operator". Sources with the same operator count once
+  # towards min_key_source_operators, so label them honestly.
+  - name: my-offline-copies
+    operator: me
+    file: ~/keys/bitcoin-builders/{builder}.asc
+  # - name: keys.mailvelope.com
+  #   operator: mailvelope
+  #   url: https://keys.mailvelope.com/api/v1/key?fingerprint={fingerprint}
+
+download_sources: []
+  # A download source locates any file of a release, including SHA256SUMS and
+  # SHA256SUMS.asc. Placeholders: {release} (e.g. 32.1) and {file}.
+  # Files are downloaded from the first source that has them, built-in
+  # sources first; use --from NAME to pick one.
+  # - name: my-mirror
+  #   url: https://mirror.example.org/bitcoin-core-{release}/{file}
+
+thresholds:
+  # Built-in minimums: min_key_sources 3, min_key_source_operators 2,
+  # min_builder_signatures 3, min_checksum_sources 1
+  min_builder_signatures: 4

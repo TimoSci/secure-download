@@ -7,8 +7,9 @@ so that a single compromised or tampered source cannot make a bad file pass.
 |---|---|
 | [`prysm_verify.rb`](#prysm_verifyrb) | Downloads [Prysm](https://github.com/OffchainLabs/prysm) release binaries and verifies them before installing. |
 | [`ubuntu_verify.rb`](#ubuntu_verifyrb) | Verifies an Ubuntu Server or Desktop ISO you have already downloaded. Downloads nothing but keys and checksum lists. |
+| [`bitcoin_verify.rb`](#bitcoin_verifyrb) | Downloads and/or verifies [Bitcoin Core](https://bitcoincore.org/) release files. |
 
-Both are built on `lib/secure_download.rb`, which holds everything they have
+All are built on `lib/secure_download.rb`, which holds everything they have
 in common: the config file handling, HTTPS-only fetching, the isolated GnuPG
 keyrings, the public key check and the signature and SHA-256 helpers. Keep
 the scripts next to the `lib` directory.
@@ -17,7 +18,7 @@ After a download has been verified and you have tried it out, `trust.rb`
 lets you credit the sources that checked it; see
 [Web of trust](#web-of-trust).
 
-Requirements for both: Ruby 3.x or later (standard library only, no gems)
+Requirements for all: Ruby 3.x or later (standard library only, no gems)
 and `gpg` (GnuPG 2.x) on your `PATH`.
 
 # prysm_verify.rb
@@ -82,7 +83,9 @@ the same release tag on GitHub. If either one changes, the run stops.
 The public key is fetched from every key source and imported into a separate,
 temporary GnuPG keyring for each source. Your own `~/.gnupg` is never touched.
 A source counts only if it actually serves the key with the expected
-fingerprint.
+fingerprint. A source that serves an expired copy of the key is skipped with
+a warning (keyservers can lag behind an extended expiry date); a copy that
+shows the key as revoked stops the run.
 
 Built-in key sources:
 
@@ -345,6 +348,139 @@ only be added, thresholds only raised. Differences:
   `PINNED_FINGERPRINT` in `ubuntu_verify.rb` after confirming the new
   fingerprint through channels outside this script.
 
+# bitcoin_verify.rb
+
+Downloads Bitcoin Core release files, verifies them, or both.
+
+## Quick start
+
+```sh
+# List the files of the latest release (or of --release 32.1)
+ruby bitcoin_verify.rb --list
+
+# Download and verify; the file only lands in the output directory if it passes
+ruby bitcoin_verify.rb --dir ~/Downloads bitcoin-32.1-x86_64-linux-gnu.tar.gz
+
+# Download only: nothing is checked
+ruby bitcoin_verify.rb --download-only bitcoin-32.1-arm64-apple-darwin.zip
+
+# Verify only: a file already on disk, which is never changed or deleted
+ruby bitcoin_verify.rb --verify-only ~/Downloads/bitcoin-32.1-x86_64-linux-gnu.tar.gz
+```
+
+The release is taken from the file name (`bitcoin-32.1-…` → `32.1`).
+
+## Options
+
+| Option | Description |
+|---|---|
+| `--download-only` | Download without verifying. The file is reported as `DOWNLOADED, NOT VERIFIED`. Does not need `gpg`. |
+| `--verify-only` | Verify existing files. Nothing is downloaded except keys and checksum lists. |
+| `-r`, `--release VERSION` | Bitcoin Core release, e.g. `32.1` (default: taken from the file name; for `--list`, the latest). |
+| `-d`, `--dir DIR` | Where to put downloads (default: current directory). |
+| `-f`, `--from SOURCE` | Download only from the download source with this name. |
+| `-n`, `--name NAME` | With `--verify-only`: the official file name, if the file was renamed. Single file only. |
+| `-l`, `--list` | List the files of a release and exit. The list is not verified. |
+| `-c`, `--config PATH` | Use this config file (it must exist). |
+| `--no-config` | Ignore any config file; use built-in sources only. |
+| `--sources` | Print every source, builder and threshold in effect, then exit. |
+
+`BITCOIN_VERIFY_CONFIG` and `XDG_CONFIG_HOME` work as for `prysm_verify.rb`;
+`GITHUB_TOKEN` is used for the one GitHub API call made by `--list`.
+Exit status is `0` only if every file succeeded.
+
+## Download sources
+
+Two download sources are built in:
+
+| Name | Where | Files come from |
+|---|---|---|
+| `bitcoincore.org` | <https://bitcoincore.org/en/download/> | `https://bitcoincore.org/bin/bitcoin-core-{release}/` |
+| `github.com/bitcoin/bitcoin` | <https://github.com/bitcoin/bitcoin/releases/> | `https://github.com/bitcoin/bitcoin/releases/download/v{release}/` |
+
+A file is downloaded from the first source that has it, or only from the one
+named with `--from`. Both are asked for the checksum list.
+
+**The GitHub releases of `bitcoin/bitcoin` currently carry no files** (checked
+for 32.1: the release exists but has no assets). Until that changes, this
+source is skipped with a warning, every download comes from bitcoincore.org,
+and `--from github.com/bitcoin/bitcoin` fails. GitHub is still used to
+cross-check the latest release number for `--list`.
+
+## How it works
+
+Bitcoin Core has no single signing key. Each release directory has
+`SHA256SUMS`, listing the hash of every file, and `SHA256SUMS.asc`, which
+holds one signature over that list for each builder who reproduced the build
+independently. The script trusts eight builders, pinned by fingerprint in
+`BUILDERS` (`--sources` prints them). They are the builders who signed 32.1.
+
+### 1. Builder keys
+
+Each pinned builder's key is fetched from every key source into its own
+temporary keyring:
+
+| Source | Operator |
+|---|---|
+| [`bitcoin-core/guix.sigs`](https://github.com/bitcoin-core/guix.sigs/tree/main/builder-keys) on GitHub (required) | github |
+| `keys.openpgp.org` | openpgp.org |
+| `keyserver.ubuntu.com` | hkp-pool |
+| `pgpkeys.eu` | hkp-pool |
+| `pgp.surf.nl` | hkp-pool |
+
+A builder is used only if the project's `guix.sigs` repository serves the
+pinned key, and at least **3 sources** from **2 operators** in total serve it.
+Expired copies do not count, and some keyservers do serve outdated copies of
+these keys, so expect warnings here and one or two builders reported as
+`not used`. At least **3 builders** must remain usable.
+
+### 2. Signed checksum lists
+
+`SHA256SUMS` and `SHA256SUMS.asc` are fetched from every download source.
+Every list that can be fetched must carry good signatures from at least
+**3** usable builders. A builder's signature counts only if it is good under
+at least 3 copies of that builder's key from 2 operators; a wrong signature
+under any copy fails the run. Signatures by people who are not pinned are
+ignored.
+
+### 3. SHA-256
+
+The file's hash must equal its entry in every verified list, and at least
+**1** list must contain it.
+
+## Configuration
+
+Same rules and file format as for `prysm_verify.rb`: sources can only be
+added, thresholds only raised. Differences:
+
+- Default location `~/.config/bitcoin-verify/config.yml`, environment
+  variable `BITCOIN_VERIFY_CONFIG`, example file `bitcoin_verify.example.yml`.
+- Sections are `key_sources` and `download_sources`. Locators are `url` and
+  `file` only.
+- A key source locates one builder's key; placeholders `{builder}` and
+  `{fingerprint}`. A download source locates any file of a release, including
+  `SHA256SUMS` and `SHA256SUMS.asc`; placeholders `{release}` and `{file}`.
+- Thresholds: `min_key_sources` (3), `min_key_source_operators` (2),
+  `min_builder_signatures` (3), `min_checksum_sources` (1).
+- The list of builders is not configurable; edit `BUILDERS` in the script.
+
+## Limitations
+
+- **One real download source:** as long as GitHub carries no files, the
+  checksum list and the file come from bitcoincore.org alone. What protects
+  you is the builders' signatures, not the number of servers.
+- **Pinned builders:** the fingerprints in `BUILDERS` were taken from the
+  `guix.sigs` repository and matched the signatures on release 32.1. Confirm
+  them through channels outside this script if you can. When builders change
+  or rotate keys, update `BUILDERS`; with fewer than 3 usable builders the
+  script refuses to verify.
+- **Download only:** `--download-only` checks nothing. Run `--verify-only`
+  on the file before using it.
+- **Release candidates** are published in a different directory and are not
+  supported.
+- **Overwrites:** a downloaded file replaces any existing file of the same
+  name in the output directory.
+
 # Web of trust
 
 `trust.rb` keeps a personal list of the sources that have checked downloads
@@ -372,6 +508,8 @@ How it works:
 - Each successful verification records the file's SHA-256 and the sources
   that checked it: the fingerprint pages, the key sources that served the
   key, and the signature, SHA-256 or checksum-list sources that matched.
+  For Bitcoin Core, the builders whose signatures counted are recorded as
+  sources too.
   Sources that were skipped as unavailable are not recorded.
 - `confirm` recognises a download by its SHA-256, so the file may have been
   moved or renamed, but not changed. A file that was never verified cannot be
@@ -380,7 +518,7 @@ How it works:
   again does not raise scores; if a later verification of that file involved
   additional sources, confirming again credits just those.
 - A source is identified by where it fetches from, not by its name. The
-  keyservers used by both scripts therefore have one shared score.
+  keyservers used by several scripts therefore have one shared score.
 - Scores are shown by `trust.rb` and next to each source in `--sources`
   (`cleared 3x`). They are a record for you only: **no check becomes less
   strict because a source has a high score.**
@@ -433,9 +571,11 @@ still succeeds and prints a warning.
 |---|---|
 | `prysm_verify.rb` | Downloads and verifies Prysm binaries. |
 | `ubuntu_verify.rb` | Verifies a downloaded Ubuntu ISO. |
+| `bitcoin_verify.rb` | Downloads and/or verifies Bitcoin Core release files. |
 | `trust.rb` | Shows the web of trust and confirms downloads. |
 | `lib/secure_download.rb` | Code shared by the scripts. |
 | `lib/secure_download/trust_store.rb` | The web of trust file. |
 | `prysm_verify.example.yml` | Commented example config for `prysm_verify.rb`. |
 | `ubuntu_verify.example.yml` | Commented example config for `ubuntu_verify.rb`. |
+| `bitcoin_verify.example.yml` | Commented example config for `bitcoin_verify.rb`. |
 | `README.md` | This file. |

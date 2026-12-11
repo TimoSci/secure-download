@@ -151,19 +151,6 @@ def release_of(name)
                              "pass --release (and --name if the file was renamed)"
 end
 
-# Parses SHA256SUMS content into { file_name => sha256 }.
-def parse_sha256sums(text)
-  text.each_line(chomp: true).with_object({}) do |line, sums|
-    next if line.strip.empty?
-
-    m = line.match(/\A(\h{64}) [ *](.+)\z/) or raise VerificationError, "malformed SHA256SUMS line: #{line.inspect}"
-    hash = m[1].downcase
-    raise VerificationError, "conflicting entries for #{m[2]}" if sums.fetch(m[2], hash) != hash
-
-    sums[m[2]] = hash
-  end
-end
-
 # Fetches SHA256SUMS and SHA256SUMS.gpg from every checksum source and checks
 # each signature under every key copy. Returns { source_name => { file_name =>
 # sha256 } } for the lists that were available. A list with a bad signature
