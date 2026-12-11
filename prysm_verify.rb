@@ -28,6 +28,10 @@
 # $PRYSM_VERIFY_CONFIG, else $XDG_CONFIG_HOME/prysm-verify/config.yml
 # (~/.config/prysm-verify/config.yml). A missing default file is fine.
 #
+# Web of trust: each verified download is recorded together with the sources
+# that checked it. Once you have tried the binary and it works, run
+# `ruby trust.rb confirm PATH` to raise the score of those sources.
+#
 # Requires: Ruby (stdlib only) and gpg on PATH. Shared helpers (config, HTTPS
 # fetching, GnuPG keyrings) live in lib/secure_download.rb.
 
@@ -126,6 +130,7 @@ def check_fingerprint_anchor(tag)
   end
 
   ok "pinned fingerprint matches prysm.sh@#{tag}: #{PINNED_FINGERPRINT}"
+  [checker("https://raw.githubusercontent.com/#{REPO}/{tag}/prysm.sh", "prysm.sh on GitHub", "fingerprint")]
 end
 
 # Fetches a source entry, resolving "github_asset" against the release assets.
@@ -191,11 +196,13 @@ def check_sha256(cfg, vars, file, assets)
 
     ok "matches #{src}"
   end
+  [actual, expected.keys]
 end
 
 # --- Main ---------------------------------------------------------------------
 
-def verify_and_install(cfg, name, tag, assets, out_dir, homes, workdir)
+# shared_checkers: the fingerprint and key sources, which are checked once per run.
+def verify_and_install(cfg, name, tag, assets, out_dir, homes, workdir, shared_checkers)
   log "\n=== #{name} ==="
   asset = assets[name] or raise VerificationError, "#{name} is not an asset of #{tag}"
   vars = { asset: name, tag: tag, fingerprint: PINNED_FINGERPRINT }
@@ -206,12 +213,19 @@ def verify_and_install(cfg, name, tag, assets, out_dir, homes, workdir)
 
   sigs = fetch_signatures(cfg, vars, assets, workdir)
   check_signatures(part, sigs, homes)
-  check_sha256(cfg, vars, part, assets)
+  sha256, sha256_names = check_sha256(cfg, vars, part, assets)
 
   dest = File.join(out_dir, name)
   FileUtils.mv(part, dest)
   File.chmod(0o755, dest) unless name.end_with?(".exe")
   verified_line dest
+  checkers = shared_checkers +
+             section_checkers(SPEC, cfg, "signature_sources", sigs.keys, "signature") +
+             section_checkers(SPEC, cfg, "sha256_sources", sha256_names, "sha256")
+  if sha256_names.include?("github API digest")
+    checkers << checker("prysm-verify:github API digest", "github API digest", "sha256")
+  end
+  record_verification(SPEC, dest, name, sha256, checkers)
   true
 rescue VerificationError => e
   FileUtils.rm_f(part) if part
@@ -247,12 +261,15 @@ begin
   log "Using config #{cfg["path"]}" if cfg["path"]
   FileUtils.mkdir_p(opts[:dir])
   Dir.mktmpdir("prysm-verify") do |workdir|
-    check_fingerprint_anchor(opts[:tag])
+    shared_checkers = check_fingerprint_anchor(opts[:tag])
     key_vars = { asset: "", tag: opts[:tag], fingerprint: PINNED_FINGERPRINT }
     log "[2] Public key sources"
     fetch_key = ->(src, vars) { fetch_release_source(src, vars, assets) }
     homes = fetch_keyrings(cfg, key_vars, workdir, PINNED_FINGERPRINT, fetch: fetch_key)
-    results = ARGV.map { |n| verify_and_install(cfg, n, opts[:tag], assets, opts[:dir], homes, workdir) }
+    shared_checkers += section_checkers(SPEC, cfg, "key_sources", homes.keys, "key")
+    results = ARGV.map do |n|
+      verify_and_install(cfg, n, opts[:tag], assets, opts[:dir], homes, workdir, shared_checkers)
+    end
     exit(results.all? ? 0 : 1)
   end
 rescue VerificationError => e

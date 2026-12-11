@@ -37,6 +37,10 @@
 # $UBUNTU_VERIFY_CONFIG, else $XDG_CONFIG_HOME/ubuntu-verify/config.yml
 # (~/.config/ubuntu-verify/config.yml). A missing default file is fine.
 #
+# Web of trust: each verified ISO is recorded together with the sources that
+# checked it. Once you have tried the ISO and it works, run
+# `ruby trust.rb confirm PATH` to raise the score of those sources.
+#
 # Requires: Ruby (stdlib only) and gpg on PATH. Shared helpers (config, HTTPS
 # fetching, GnuPG keyrings) live in lib/secure_download.rb.
 
@@ -118,7 +122,7 @@ include SecureDownload
 
 def check_fingerprint_anchors
   log "[1] Signing key fingerprint"
-  confirmed = FINGERPRINT_ANCHORS.count do |name, url|
+  confirmed = FINGERPRINT_ANCHORS.select do |name, url|
     # Pages print the fingerprint in groups of four; compare without whitespace.
     page = http_get(url).gsub(/(&nbsp;|\s)+/, "").upcase
     if page.include?(PINNED_FINGERPRINT)
@@ -132,9 +136,11 @@ def check_fingerprint_anchors
     warn_line "#{name}: unavailable (#{e.message})"
     false
   end
-  return unless confirmed.zero?
+  if confirmed.empty?
+    raise VerificationError, "no Ubuntu page confirms the pinned fingerprint #{PINNED_FINGERPRINT}"
+  end
 
-  raise VerificationError, "no Ubuntu page confirms the pinned fingerprint #{PINNED_FINGERPRINT}"
+  confirmed.map { |name, url| checker(url, name, "fingerprint") }
 end
 
 # The release directory an image belongs to, taken from its file name:
@@ -208,13 +214,15 @@ def check_sha256(cfg, file, name, lists)
 
     ok "matches signed list from #{src}"
   end
+  [actual, listing.keys]
 end
 
 # --- Main ---------------------------------------------------------------------
 
 # lists_by_release caches the signed lists so several images of one release
-# fetch them only once.
-def verify_file(cfg, file, opts, homes, workdir, lists_by_release)
+# fetch them only once. shared_checkers: the fingerprint and key sources,
+# which are checked once per run.
+def verify_file(cfg, file, opts, homes, workdir, lists_by_release, shared_checkers)
   log "\n=== #{file} ==="
   raise VerificationError, "not a readable file" unless File.file?(file) && File.readable?(file)
 
@@ -226,8 +234,10 @@ def verify_file(cfg, file, opts, homes, workdir, lists_by_release)
 
   log "Checking as #{name} of Ubuntu #{release}"
   lists = (lists_by_release[release] ||= fetch_checksum_lists(cfg, release, homes, workdir))
-  check_sha256(cfg, file, name, lists)
+  sha256, list_names = check_sha256(cfg, file, name, lists)
   verified_line "#{file} is #{name}"
+  checkers = shared_checkers + section_checkers(SPEC, cfg, "checksum_sources", list_names, "checksum list")
+  record_verification(SPEC, file, name, sha256, checkers)
   true
 rescue VerificationError => e
   failed_line "#{file}: #{e.message}"
@@ -259,11 +269,12 @@ require_gpg!
 begin
   log "Using config #{cfg["path"]}" if cfg["path"]
   Dir.mktmpdir("ubuntu-verify") do |workdir|
-    check_fingerprint_anchors
+    shared_checkers = check_fingerprint_anchors
     log "[2] Public key sources"
     homes = fetch_keyrings(cfg, { fingerprint: PINNED_FINGERPRINT }, workdir, PINNED_FINGERPRINT)
     lists_by_release = {}
-    results = ARGV.map { |f| verify_file(cfg, f, opts, homes, workdir, lists_by_release) }
+    shared_checkers += section_checkers(SPEC, cfg, "key_sources", homes.keys, "key")
+    results = ARGV.map { |f| verify_file(cfg, f, opts, homes, workdir, lists_by_release, shared_checkers) }
     exit(results.all? ? 0 : 1)
   end
 rescue VerificationError => e

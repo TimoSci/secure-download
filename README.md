@@ -13,6 +13,10 @@ in common: the config file handling, HTTPS-only fetching, the isolated GnuPG
 keyrings, the public key check and the signature and SHA-256 helpers. Keep
 the scripts next to the `lib` directory.
 
+After a download has been verified and you have tried it out, `trust.rb`
+lets you credit the sources that checked it; see
+[Web of trust](#web-of-trust).
+
 Requirements for both: Ruby 3.x or later (standard library only, no gems)
 and `gpg` (GnuPG 2.x) on your `PATH`.
 
@@ -138,6 +142,8 @@ All of them must match, and at least 2 must be available.
   ✓ matches prysmaticlabs.com .sha256
   ✓ matches github API digest
 VERIFIED ./client-stats-v7.3.1-darwin-arm64
+  Checked by 12 sources. Once you have tried it and it works, credit them with:
+    ruby /path/to/trust.rb confirm /path/to/client-stats-v7.3.1-darwin-arm64
 ```
 
 ## Configuration
@@ -339,13 +345,58 @@ only be added, thresholds only raised. Differences:
   `PINNED_FINGERPRINT` in `ubuntu_verify.rb` after confirming the new
   fingerprint through channels outside this script.
 
+# Web of trust
+
+`trust.rb` keeps a personal list of the sources that have checked downloads
+which then turned out to work for you. Every source has a score: the number
+of your confirmed downloads it helped to check.
+
+```sh
+# 1. Verify (either script). The download and its sources are recorded.
+ruby ubuntu_verify.rb ~/Downloads/ubuntu-24.04.3-live-server-amd64.iso
+
+# 2. Try the download: install from the ISO, run the binary, ...
+
+# 3. It works: credit every source that checked it
+ruby trust.rb confirm ~/Downloads/ubuntu-24.04.3-live-server-amd64.iso
+
+ruby trust.rb            # sources and their scores
+ruby trust.rb pending    # verified downloads you have not confirmed yet
+```
+
+How it works:
+
+- Each successful verification records the file's SHA-256 and the sources
+  that checked it: the fingerprint pages, the key sources that served the
+  key, and the signature, SHA-256 or checksum-list sources that matched.
+  Sources that were skipped as unavailable are not recorded.
+- `confirm` recognises a download by its SHA-256, so the file may have been
+  moved or renamed, but not changed. A file that was never verified cannot be
+  confirmed.
+- A download credits each source once. Verifying or confirming the same file
+  again does not raise scores; if a later verification of that file involved
+  additional sources, confirming again credits just those.
+- A source is identified by where it fetches from, not by its name. The
+  keyservers used by both scripts therefore have one shared score.
+- Scores are shown by `trust.rb` and next to each source in `--sources`
+  (`cleared 3x`). They are a record for you only: **no check becomes less
+  strict because a source has a high score.**
+
+The list is a YAML file at `~/.local/share/secure-download/trust.yml`
+(`$XDG_DATA_HOME` is honoured; `$SECURE_DOWNLOAD_TRUST` overrides the path).
+There is no command to lower a score or drop a source; edit the file if a
+source loses your trust. If the list cannot be read or written, verification
+still succeeds and prints a warning.
+
 ## Files
 
 | File | Purpose |
 |---|---|
 | `prysm_verify.rb` | Downloads and verifies Prysm binaries. |
 | `ubuntu_verify.rb` | Verifies a downloaded Ubuntu ISO. |
-| `lib/secure_download.rb` | Code shared by both scripts. |
+| `trust.rb` | Shows the web of trust and confirms downloads. |
+| `lib/secure_download.rb` | Code shared by the scripts. |
+| `lib/secure_download/trust_store.rb` | The web of trust file. |
 | `prysm_verify.example.yml` | Commented example config for `prysm_verify.rb`. |
 | `ubuntu_verify.example.yml` | Commented example config for `ubuntu_verify.rb`. |
 | `README.md` | This file. |

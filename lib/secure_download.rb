@@ -15,6 +15,7 @@ require "net/http"
 require "open3"
 require "uri"
 require "yaml"
+require_relative "secure_download/trust_store"
 
 module SecureDownload
   class VerificationError < StandardError; end
@@ -153,6 +154,12 @@ module SecureDownload
   # non-configurable sources; it runs between the sources and the thresholds.
   def print_sources(spec, cfg)
     puts "Config file: #{cfg["path"] || "(none, built-in defaults only)"}"
+    scores = begin
+      TrustStore.new.method(:score)
+    rescue TrustError => e
+      warn_line e.message
+      ->(_id) { 0 }
+    end
     spec.sections.each do |section, defaults|
       puts "\n#{section}:"
       cfg[section].each do |s|
@@ -161,7 +168,8 @@ module SecureDownload
         loc = locator == "url" ? s["url"] : "#{locator.tr("_", " ")}: #{s[locator]}"
         op = s["operator"] ? " [#{s["operator"]}]" : ""
         req = s["required"] ? " (required)" : ""
-        puts "  - #{s["name"]}#{op}#{req} <#{origin}>\n      #{loc}"
+        cleared = (n = scores.call(source_id(spec, s))).positive? ? " cleared #{n}x" : ""
+        puts "  - #{s["name"]}#{op}#{req} <#{origin}>#{cleared}\n      #{loc}"
       end
     end
     yield if block_given?
@@ -306,6 +314,48 @@ module SecureDownload
     status.any? do |f|
       f[1] == "VALIDSIG" && f.last == fingerprint && good.any? { |id| f[2].end_with?(id) }
     end
+  end
+
+  # --- Web of trust -----------------------------------------------------------
+
+  # Identifies a source in the trust list by where it fetches from, so that
+  # renaming a source keeps its score and reusing a name does not inherit one.
+  # The same URL used by two tools is the same source.
+  def source_id(spec, src)
+    if src["url"]
+      src["url"]
+    elsif src["file"]
+      "file:#{File.expand_path(src["file"])}"
+    else
+      locator = spec.locators.find { |k| src.key?(k) }
+      "#{spec.name}:#{locator}:#{src[locator]}"
+    end
+  end
+
+  # A source that took part in a successful check, as stored in the trust list.
+  def checker(id, name, role) = { "id" => id, "name" => name, "role" => role }
+
+  # Checkers for the sources of a config section with the given names.
+  def section_checkers(spec, cfg, section, names, role)
+    cfg[section].select { |s| names.include?(s["name"]) }.map { |s| checker(source_id(spec, s), s["name"], role) }
+  end
+
+  # Remembers a verified download and the sources that checked it, so that
+  # `trust.rb confirm` can credit them later. A problem with the trust list
+  # is reported but never turns a successful verification into a failure.
+  def record_verification(spec, path, name, sha256, checkers)
+    store = TrustStore.new
+    store.record_verification(sha256: sha256, name: name, tool: spec.name, path: File.expand_path(path),
+                              checkers: checkers)
+    pending = store.uncredited(sha256).size
+    if pending.zero?
+      log "  You already confirmed this download; all #{checkers.size} sources are credited for it."
+    else
+      log "  Checked by #{checkers.size} sources. Once you have tried it and it works, credit them with:"
+      log "    ruby #{File.expand_path("../trust.rb", __dir__)} confirm #{File.expand_path(path)}"
+    end
+  rescue TrustError => e
+    warn_line "not recorded in the trust list: #{e.message}"
   end
 
   # --- Hashing ----------------------------------------------------------------
