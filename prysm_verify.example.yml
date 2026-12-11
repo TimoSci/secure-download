@@ -1,0 +1,38 @@
+# Extra sources for prysm_verify.rb.
+#
+# Copy to ~/.config/prysm-verify/config.yml (or pass --config PATH, or set
+# PRYSM_VERIFY_CONFIG). Everything here is ADDED to the built-in default
+# sources; defaults cannot be removed and thresholds can only be raised.
+# Run `ruby prysm_verify.rb --sources` to see the effective configuration.
+#
+# Each source has a unique "name" and exactly one of:
+#   url:           HTTPS URL
+#   file:          local path (~ is expanded)
+#   github_asset:  asset name on the GitHub release
+# Placeholders usable in url/file/github_asset: {asset} {tag} {fingerprint}
+# Optional "required: true" makes the run fail if that source is unavailable
+# (by default unavailable sources are skipped with a warning).
+
+key_sources:
+  # Key sources need an "operator". Sources with the same operator count once
+  # towards min_key_source_operators, so label them honestly.
+  - name: my-offline-copy
+    operator: me
+    file: ~/keys/prysm-0AE0051D647BA3C1A917AF4072E33E4DF1A5036E.asc
+    required: true
+  # - name: keys.mailvelope.com
+  #   operator: mailvelope
+  #   url: https://keys.mailvelope.com/api/v1/key?fingerprint={fingerprint}
+
+signature_sources: []
+  # - name: my-mirror
+  #   url: https://mirror.example.org/prysm/{tag}/{asset}.sig
+
+sha256_sources: []
+  # - name: my-mirror .sha256
+  #   url: https://mirror.example.org/prysm/{tag}/{asset}.sha256
+
+thresholds:
+  # Built-in minimums: min_key_sources 4, min_key_source_operators 3,
+  # min_signature_sources 2, min_sha256_sources 2
+  min_key_source_operators: 4

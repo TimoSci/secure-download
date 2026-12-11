@@ -1,0 +1,351 @@
+# secure-download
+
+Scripts that verify downloaded software against several independent sources,
+so that a single compromised or tampered source cannot make a bad file pass.
+
+| Script | What it does |
+|---|---|
+| [`prysm_verify.rb`](#prysm_verifyrb) | Downloads [Prysm](https://github.com/OffchainLabs/prysm) release binaries and verifies them before installing. |
+| [`ubuntu_verify.rb`](#ubuntu_verifyrb) | Verifies an Ubuntu Server or Desktop ISO you have already downloaded. Downloads nothing but keys and checksum lists. |
+
+Both are built on `lib/secure_download.rb`, which holds everything they have
+in common: the config file handling, HTTPS-only fetching, the isolated GnuPG
+keyrings, the public key check and the signature and SHA-256 helpers. Keep
+the scripts next to the `lib` directory.
+
+Requirements for both: Ruby 3.x or later (standard library only, no gems)
+and `gpg` (GnuPG 2.x) on your `PATH`.
+
+# prysm_verify.rb
+
+Downloads [Prysm](https://github.com/OffchainLabs/prysm) release binaries and
+verifies each one against several independent sources before installing it.
+A binary is only moved into the output directory and made executable after
+every check passes. If any check fails, the download is deleted and the script
+exits with a non-zero status.
+
+## Quick start
+
+```sh
+# List the binaries in the release
+ruby prysm_verify.rb --list
+
+# Download and verify one or more binaries into the current directory
+ruby prysm_verify.rb beacon-chain-v7.3.1-darwin-arm64 validator-v7.3.1-darwin-arm64
+
+# Different release tag and output directory
+ruby prysm_verify.rb --tag v7.3.1 --dir ~/bin prysmctl-v7.3.1-linux-amd64
+```
+
+Asset names must match the release exactly; use `--list` to see them.
+
+## Options
+
+| Option | Description |
+|---|---|
+| `-t`, `--tag TAG` | Release tag to download from (default `v7.3.1`). |
+| `-d`, `--dir DIR` | Where to put verified binaries (default: current directory). |
+| `-l`, `--list` | List the binaries in the release and exit. |
+| `-c`, `--config PATH` | Use this config file (it must exist). |
+| `--no-config` | Ignore any config file; use built-in sources only. |
+| `--sources` | Print every source and threshold in effect, then exit. |
+
+Environment variables:
+
+| Variable | Description |
+|---|---|
+| `GITHUB_TOKEN` | Optional. Sent to the GitHub API to avoid rate limits. |
+| `PRYSM_VERIFY_CONFIG` | Path to a config file (it must exist). |
+| `XDG_CONFIG_HOME` | Changes the default config location (see below). |
+
+Exit status is `0` only if every requested binary was verified.
+
+## How it works
+
+The script runs four checks. Each one uses several sources, so a single
+compromised or tampered source cannot make a bad binary pass.
+
+### 1. Signing key fingerprint
+
+Prysm releases are signed with the OpenPGP key
+`0AE0051D647BA3C1A917AF4072E33E4DF1A5036E`, which belongs to Prysm maintainer
+Preston Van Loon. This fingerprint is built into the script, and the script
+also requires that it matches the `PRYLABS_SIGNING_KEY` value in `prysm.sh` at
+the same release tag on GitHub. If either one changes, the run stops.
+
+### 2. Public key
+
+The public key is fetched from every key source and imported into a separate,
+temporary GnuPG keyring for each source. Your own `~/.gnupg` is never touched.
+A source counts only if it actually serves the key with the expected
+fingerprint.
+
+Built-in key sources:
+
+| Source | Operator |
+|---|---|
+| `prysmaticlabs.com/releases/pgp_keys.asc` | prysm |
+| `github.com/prestonvanloon.gpg` | github |
+| `keybase.io/prestonvanloon/pgp_keys.asc` | keybase |
+| `keyserver.ubuntu.com` | hkp-pool |
+| `pgpkeys.eu` | hkp-pool |
+| `pgp.surf.nl` | hkp-pool |
+| `keys.openpgp.org` | openpgp.org |
+
+The public keyservers copy keys from each other, so they are grouped under one
+operator (`hkp-pool`). By default, at least **4 sources** from at least
+**3 different operators** must serve the key.
+
+keys.openpgp.org currently doesn't carry this key, so it is skipped with a
+warning. It is kept in the list in case it starts carrying the key.
+
+### 3. Signature
+
+Detached signatures (`.sig`) are downloaded from the GitHub release and from
+the `prysmaticlabs.com/releases` mirror. **Every** signature must verify under
+**every** key copy from step 2. A check passes only if GnuPG reports a good
+signature made by the expected key. At least 2 signature sources must be
+available.
+
+### 4. SHA-256
+
+The script computes the binary's SHA-256 hash and compares it with every
+published hash:
+
+- the `.sha256` file on the GitHub release
+- the `.sha256` file on the `prysmaticlabs.com` mirror
+- the `digest` GitHub reports for the asset in its API
+
+All of them must match, and at least 2 must be available.
+
+### Example output
+
+```
+[1] Signing key fingerprint
+  ✓ pinned fingerprint matches prysm.sh@v7.3.1: 0AE0051D647BA3C1A917AF4072E33E4DF1A5036E
+[2] Public key sources
+  ✓ prysmaticlabs.com: serves key 0AE0051D647BA3C1A917AF4072E33E4DF1A5036E
+  ...
+  ! keys.openpgp.org: unavailable (HTTP 404 ...)
+  ✓ 6 sources from 4 independent operators agree (prysm, github, keybase, hkp-pool)
+
+=== client-stats-v7.3.1-darwin-arm64 ===
+[3] Signatures
+  ✓ sig from github valid under key from prysmaticlabs.com
+  ...
+[4] SHA-256
+  ✓ matches github .sha256
+  ✓ matches prysmaticlabs.com .sha256
+  ✓ matches github API digest
+VERIFIED ./client-stats-v7.3.1-darwin-arm64
+```
+
+## Configuration
+
+The built-in sources are always used. An optional YAML file can **add**
+sources and **raise** thresholds. It cannot remove built-in sources or lower
+any threshold, so a config file can only make verification stricter or broader.
+
+The config file is looked up in this order:
+
+1. `--config PATH`
+2. `$PRYSM_VERIFY_CONFIG`
+3. `$XDG_CONFIG_HOME/prysm-verify/config.yml` (normally
+   `~/.config/prysm-verify/config.yml`)
+
+A missing default file is fine. A file named with `--config` or
+`$PRYSM_VERIFY_CONFIG` must exist. Start from the example:
+
+```sh
+mkdir -p ~/.config/prysm-verify
+cp prysm_verify.example.yml ~/.config/prysm-verify/config.yml
+chmod 600 ~/.config/prysm-verify/config.yml
+ruby prysm_verify.rb --sources   # check what is in effect
+```
+
+### File format
+
+```yaml
+key_sources:
+  - name: my-offline-copy
+    operator: me
+    file: ~/keys/prysm.asc
+    required: true
+
+signature_sources:
+  - name: my-mirror
+    url: https://mirror.example.org/prysm/{tag}/{asset}.sig
+
+sha256_sources:
+  - name: my-mirror .sha256
+    url: https://mirror.example.org/prysm/{tag}/{asset}.sha256
+
+thresholds:
+  min_key_source_operators: 4
+```
+
+Each source has:
+
+| Field | Description |
+|---|---|
+| `name` | Required and unique, including against built-in names. |
+| `url` / `file` / `github_asset` | Exactly one. `url` must be `https://`. `file` is a local path (`~` is expanded). `github_asset` is an asset name on the GitHub release. |
+| `operator` | Key sources only, and required for them. Sources with the same operator count once towards `min_key_source_operators`, so label them honestly. |
+| `required` | Optional. If `true`, the run fails when the source is unavailable. Otherwise an unavailable source is skipped with a warning. |
+
+Placeholders allowed in `url`, `file` and `github_asset`: `{asset}` (binary
+name), `{tag}` (release tag), `{fingerprint}` (signing key fingerprint).
+
+Thresholds and their built-in minimums:
+
+| Threshold | Minimum |
+|---|---|
+| `min_key_sources` | 4 |
+| `min_key_source_operators` | 3 |
+| `min_signature_sources` | 2 |
+| `min_sha256_sources` | 2 |
+
+A SHA-256 source's content must start with a 64-character hex digest (the
+usual `<hash>  <filename>` format works).
+
+The config file is checked strictly. Unknown sections or fields, duplicate
+names, non-HTTPS URLs and lowered thresholds all stop the run with a
+`CONFIG ERROR`. The script warns if the file is writable by group or others.
+
+## Limitations
+
+- **Shared control:** GitHub and prysmaticlabs.com are both under the Prysm
+  team's control. They protect against a hacked host or a tampered download,
+  not against the publisher itself being compromised. The maintainer's GitHub
+  and Keybase accounts, the keyservers, and any sources you add are what make
+  the key check independent of the project's own infrastructure.
+- **Key rotation:** if Prysm switches to a new signing key, the script refuses
+  to verify until `PINNED_FINGERPRINT` in `prysm_verify.rb` is updated. Confirm
+  a new fingerprint through channels outside this script before changing it.
+- **Overwrites:** a binary that passes verification replaces any existing file
+  of the same name in the output directory.
+- **Windows binaries:** `.exe` files are verified but not given an executable
+  bit.
+
+# ubuntu_verify.rb
+
+Verifies an Ubuntu Server or Ubuntu Desktop ISO that is already on disk. The
+ISO is only read: it is never downloaded, changed, moved or deleted, whatever
+the result.
+
+## Quick start
+
+```sh
+# Verify one or more ISOs; the release is taken from the file name
+ruby ubuntu_verify.rb ~/Downloads/ubuntu-24.04.3-live-server-amd64.iso
+ruby ubuntu_verify.rb ubuntu-24.04.3-desktop-amd64.iso ubuntu-26.04-live-server-amd64.iso
+
+# The file was renamed: say which official image it should be
+ruby ubuntu_verify.rb --name ubuntu-24.04.3-desktop-amd64.iso ~/Downloads/installer.iso
+```
+
+## Options
+
+| Option | Description |
+|---|---|
+| `-r`, `--release VERSION` | Ubuntu release, e.g. `24.04.3` (default: taken from the file name). |
+| `-n`, `--name NAME` | Official file name to check against, if the ISO was renamed. Single file only. |
+| `-c`, `--config PATH` | Use this config file (it must exist). |
+| `--no-config` | Ignore any config file; use built-in sources only. |
+| `--sources` | Print every source and threshold in effect, then exit. |
+
+`UBUNTU_VERIFY_CONFIG` and `XDG_CONFIG_HOME` work as for `prysm_verify.rb`.
+Exit status is `0` only if every file was verified.
+
+## How it works
+
+Ubuntu does not sign the ISO itself. Each release directory has a
+`SHA256SUMS` file listing the hash of every image, and `SHA256SUMS.gpg`, a
+signature over that list. So the chain is: pinned key → signed list → hash of
+your ISO.
+
+### 1. Signing key fingerprint
+
+Lists are signed with the "Ubuntu CD Image Automatic Signing Key (2012)",
+`843938DF228D22F7B3742BC0D94AA3F0EFE21092`. This fingerprint is built into
+the script, and it must also be published on at least one of Ubuntu's own
+pages: the [verification tutorial](https://ubuntu.com/tutorials/how-to-verify-ubuntu)
+or the [Security Team FAQ](https://wiki.ubuntu.com/SecurityTeam/FAQ).
+
+### 2. Public key
+
+Same check as for Prysm: the key is fetched from every key source into its
+own temporary keyring, and a source counts only if it serves the key with the
+pinned fingerprint.
+
+| Source | Operator |
+|---|---|
+| `keyserver.ubuntu.com` | hkp-pool |
+| `pgpkeys.eu` | hkp-pool |
+| `pgp.surf.nl` | hkp-pool |
+| `sources.debian.org` (Debian's `ubuntu-keyring` package) | debian |
+| `/usr/share/keyrings/ubuntu-archive-keyring.gpg` (only on Ubuntu) | local |
+| `keys.openpgp.org` | openpgp.org |
+
+By default at least **3 sources** from at least **2 different operators**
+must serve the key. On a machine that is not running Ubuntu the local keyring
+is skipped with a warning. keys.openpgp.org currently serves this key without
+a user ID, which GnuPG cannot import, so it is skipped with a warning too.
+
+### 3. Signed checksum lists
+
+`SHA256SUMS` and `SHA256SUMS.gpg` are fetched from `releases.ubuntu.com`,
+`cdimage.ubuntu.com`, `old-releases.ubuntu.com` and the mirrors
+`mirrors.kernel.org`, `ftp.halifax.rwth-aachen.de` and
+`mirror.csclub.uwaterloo.ca`. **Every** list that can be fetched must be
+validly signed by the pinned key under **every** key copy from step 2; one
+list with a bad signature fails the run. A source that does not have the
+release is skipped with a warning.
+
+### 4. SHA-256
+
+The script hashes the ISO and compares the result with the entry for its file
+name in every verified list. All of them must match, and at least **2** lists
+must contain the file. (Not every server lists every image: amd64 images are
+on `releases.ubuntu.com` and its mirrors, other architectures on
+`cdimage.ubuntu.com`.)
+
+## Configuration
+
+Same rules and file format as for `prysm_verify.rb` (see above): sources can
+only be added, thresholds only raised. Differences:
+
+- Default location `~/.config/ubuntu-verify/config.yml`, environment variable
+  `UBUNTU_VERIFY_CONFIG`, example file `ubuntu_verify.example.yml`.
+- Sections are `key_sources` and `checksum_sources`. A checksum source points
+  at a `SHA256SUMS` file; the signature is fetched from the same location
+  with `.gpg` appended.
+- Locators are `url` and `file` only. Placeholders: `{release}` (`24.04.3`),
+  `{series}` (`24.04`), `{fingerprint}`.
+- Thresholds: `min_key_sources` (3), `min_key_source_operators` (2),
+  `min_checksum_sources` (2).
+
+## Limitations
+
+- **One signing key:** every list is signed by the same Canonical key, so the
+  mirrors protect against a tampered or stale server, not against that key
+  being compromised.
+- **File name matters:** a hash is looked up by file name. An ISO that passes
+  is the official image of that name; use `--name` for renamed files.
+- **Official images only:** the built-in sources cover Ubuntu Server and
+  Desktop (and whatever else shares their release directories). Flavours such
+  as Kubuntu are published elsewhere and are not covered.
+- **Key rotation:** if Ubuntu changes its signing key, update
+  `PINNED_FINGERPRINT` in `ubuntu_verify.rb` after confirming the new
+  fingerprint through channels outside this script.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `prysm_verify.rb` | Downloads and verifies Prysm binaries. |
+| `ubuntu_verify.rb` | Verifies a downloaded Ubuntu ISO. |
+| `lib/secure_download.rb` | Code shared by both scripts. |
+| `prysm_verify.example.yml` | Commented example config for `prysm_verify.rb`. |
+| `ubuntu_verify.example.yml` | Commented example config for `ubuntu_verify.rb`. |
+| `README.md` | This file. |

@@ -1,0 +1,33 @@
+# Extra sources for ubuntu_verify.rb.
+#
+# Copy to ~/.config/ubuntu-verify/config.yml (or pass --config PATH, or set
+# UBUNTU_VERIFY_CONFIG). Everything here is ADDED to the built-in default
+# sources; defaults cannot be removed and thresholds can only be raised.
+# Run `ruby ubuntu_verify.rb --sources` to see the effective configuration.
+#
+# Each source has a unique "name" and exactly one of:
+#   url:   HTTPS URL
+#   file:  local path (~ is expanded)
+# Placeholders usable in url/file: {release} (e.g. 24.04.3), {series}
+# (e.g. 24.04) and {fingerprint}.
+# Optional "required: true" makes the run fail if that source is unavailable
+# (by default unavailable sources are skipped with a warning).
+
+key_sources:
+  # Key sources need an "operator". Sources with the same operator count once
+  # towards min_key_source_operators, so label them honestly.
+  - name: my-offline-copy
+    operator: me
+    file: ~/keys/ubuntu-cdimage-843938DF228D22F7B3742BC0D94AA3F0EFE21092.asc
+    required: true
+
+checksum_sources: []
+  # A checksum source points at a SHA256SUMS file. Its signature is fetched
+  # from the same location with ".gpg" appended (SHA256SUMS.gpg).
+  # - name: my-national-mirror
+  #   url: https://mirror.example.org/ubuntu-releases/{release}/SHA256SUMS
+
+thresholds:
+  # Built-in minimums: min_key_sources 3, min_key_source_operators 2,
+  # min_checksum_sources 2
+  min_checksum_sources: 3
