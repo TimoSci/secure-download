@@ -37,7 +37,11 @@
 #      of at least min_builder_signatures usable builders; a builder's
 #      signature counts only if it is good under enough copies of that key
 #      from step 1 (the same two thresholds), and a wrong signature under any
-#      copy fails the run. At least min_checksum_sources verified lists must contain an
+#      copy fails the run. In addition, each builder's own signed list is
+#      fetched from every attestation source (the project's guix.sigs
+#      repository); together they form one more list, which needs the same
+#      number of builders and in which builders must not contradict each
+#      other. At least min_checksum_sources verified lists must contain an
 #      entry for the file's name.
 #   3. SHA-256: the locally computed hash must equal the entry in every
 #      verified list.
@@ -46,7 +50,8 @@
 # are built in. Files are downloaded from the first source that has them (or
 # the one named with --from); both are asked for the checksum list. Note that
 # the GitHub releases of bitcoin/bitcoin currently carry no files, so that
-# source is skipped with a warning until they do.
+# source is skipped with a warning until they do. The second checksum list
+# therefore comes from the guix.sigs attestations.
 #
 # Configuration works as in the other scripts: built-in sources are always
 # used, a YAML file can add more and raise (never lower) thresholds; see
@@ -118,11 +123,22 @@ DEFAULT_DOWNLOAD_SOURCES = [
     "url" => "https://github.com/bitcoin/bitcoin/releases/download/v{release}/{file}" },
 ].freeze
 
+# Attestation sources locate ONE builder's own checksum list for a release;
+# placeholders {release} and {builder}. The builder's signature over it is
+# expected at the same location with ".asc" appended. The lists of all
+# builders from one source together form one signed checksum list.
+DEFAULT_ATTESTATION_SOURCES = [
+  # The project's repository of build attestations. Independent of
+  # bitcoincore.org: every builder commits their own signed list here.
+  { "name" => "guix.sigs attestations",
+    "url" => "https://raw.githubusercontent.com/bitcoin-core/guix.sigs/main/{release}/{builder}/all.SHA256SUMS" },
+].freeze
+
 DEFAULT_THRESHOLDS = {
   "min_key_sources" => 3,
   "min_key_source_operators" => 2,
   "min_builder_signatures" => 3,
-  "min_checksum_sources" => 1,
+  "min_checksum_sources" => 2,
 }.freeze
 
 SPEC = SecureDownload::Spec.new(
@@ -131,6 +147,7 @@ SPEC = SecureDownload::Spec.new(
   sections: {
     "key_sources" => DEFAULT_KEY_SOURCES,
     "download_sources" => DEFAULT_DOWNLOAD_SOURCES,
+    "attestation_sources" => DEFAULT_ATTESTATION_SOURCES,
   }.freeze,
   thresholds: DEFAULT_THRESHOLDS,
   locators: %w[url file].freeze,
@@ -252,12 +269,70 @@ def builder_signed?(cfg, builder, key, sig_paths, sums_path, list_name)
   enough
 end
 
-# Fetches SHA256SUMS and SHA256SUMS.asc from every download source and counts
-# the usable builders that signed each list. Returns { source_name =>
-# { sums: { file_name => sha256 }, signers: [builder, ...] } } for the lists
-# that were available. A list signed by too few builders is fatal.
+# Fetches each usable builder's own signed checksum list from an attestation
+# source. Returns { sums:, signers: } like a download source's list, or nil
+# if the source has nothing for this release. sums holds only the files that
+# at least min_builder_signatures builders attest to; builders contradicting
+# each other, or too few validly signed lists, are fatal.
+def fetch_attestations(cfg, src, release, builders, workdir)
+  name = src["name"]
+  min = cfg["thresholds"]["min_builder_signatures"]
+  locator = SPEC.locators.find { |k| src.key?(k) }
+  fetched = 0
+  attested = builders.each_with_object({}) do |(builder, key), result|
+    sums_path = File.join(workdir, "attestation-#{release}-#{slug(name)}-#{slug(builder)}")
+    vars = { release: release, builder: builder }
+    begin
+      fetch_source(src, vars, dest: sums_path)
+      fetch_source(src.merge(locator => "#{src[locator]}.asc"), vars, dest: "#{sums_path}.asc")
+    rescue StandardError
+      next # this builder has not attested to this release here
+    end
+    fetched += 1
+    next unless builder_signed?(cfg, builder, key, split_signatures("#{sums_path}.asc"), sums_path, name)
+
+    result[builder] = parse_sha256sums(File.read(sums_path))
+  end
+  if fetched.zero?
+    source_unavailable(src, VerificationError.new("no attestation of a pinned builder for #{release}"))
+    return nil
+  end
+  if attested.size < min
+    raise VerificationError, "#{name}: only #{attested.size} pinned builder(s) have a validly signed " \
+                             "attestation (#{attested.keys.join(", ")}); need #{min}"
+  end
+
+  count = Hash.new(0)
+  merged = attested.each_with_object({}) do |(builder, sums), all|
+    sums.each do |file, hash|
+      if all.fetch(file, hash) != hash
+        raise VerificationError, "#{name}: builders disagree about #{file} (#{builder}: #{hash}, others: #{all[file]})"
+      end
+
+      all[file] = hash
+      count[file] += 1
+    end
+  end
+  ok "#{name}: #{attested.size} pinned builders attest with their own signed lists (#{attested.keys.join(", ")})"
+  { sums: merged.select { |file, _| count[file] >= min }, signers: attested.keys }
+end
+
+# Fetches SHA256SUMS and SHA256SUMS.asc from every download source and the
+# builders' own lists from every attestation source, and counts the usable
+# builders that signed each. Returns { source_name => { sums: { file_name =>
+# sha256 }, signers: [builder, ...] } } for the lists that were available.
+# A list signed by too few builders is fatal.
 def fetch_checksum_lists(cfg, release, builders, workdir)
   log "[2] Signed checksum lists for #{release}"
+  lists = fetch_download_lists(cfg, release, builders, workdir)
+  cfg["attestation_sources"].each do |src|
+    list = fetch_attestations(cfg, src, release, builders, workdir)
+    lists[src["name"]] = list if list
+  end
+  lists
+end
+
+def fetch_download_lists(cfg, release, builders, workdir)
   min = cfg["thresholds"]["min_builder_signatures"]
   cfg["download_sources"].each_with_object({}) do |src, lists|
     name = src["name"]
@@ -313,7 +388,8 @@ def checkers_for(cfg, builders, lists, list_names)
   key_sources = builders.values_at(*signers).flat_map { |key| key[:homes].keys }.uniq
   signers.map { |b| checker("openpgp:#{BUILDERS[b]}", "builder #{b}", "builder") } +
     section_checkers(SPEC, cfg, "key_sources", key_sources, "key") +
-    section_checkers(SPEC, cfg, "download_sources", list_names, "checksum list")
+    section_checkers(SPEC, cfg, "download_sources", list_names, "checksum list") +
+    section_checkers(SPEC, cfg, "attestation_sources", list_names, "checksum list")
 end
 
 # --- Main ---------------------------------------------------------------------

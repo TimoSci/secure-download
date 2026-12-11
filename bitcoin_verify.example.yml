@@ -31,7 +31,14 @@ download_sources: []
   # - name: my-mirror
   #   url: https://mirror.example.org/bitcoin-core-{release}/{file}
 
+attestation_sources: []
+  # An attestation source locates ONE builder's own checksum list for a
+  # release; the signature is fetched from the same location with ".asc"
+  # appended. Placeholders: {release} and {builder}.
+  # - name: my-guix.sigs-clone
+  #   file: ~/src/guix.sigs/{release}/{builder}/all.SHA256SUMS
+
 thresholds:
   # Built-in minimums: min_key_sources 3, min_key_source_operators 2,
-  # min_builder_signatures 3, min_checksum_sources 1
+  # min_builder_signatures 3, min_checksum_sources 2
   min_builder_signatures: 4

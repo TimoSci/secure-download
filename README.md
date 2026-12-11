@@ -404,7 +404,8 @@ named with `--from`. Both are asked for the checksum list.
 **The GitHub releases of `bitcoin/bitcoin` currently carry no files** (checked
 for 32.1: the release exists but has no assets). Until that changes, this
 source is skipped with a warning, every download comes from bitcoincore.org,
-and `--from github.com/bitcoin/bitcoin` fails. GitHub is still used to
+and `--from github.com/bitcoin/bitcoin` fails. The second checksum list comes
+from the guix.sigs attestations instead (see below). GitHub is still used to
 cross-check the latest release number for `--list`.
 
 ## How it works
@@ -443,10 +444,20 @@ at least 3 copies of that builder's key from 2 operators; a wrong signature
 under any copy fails the run. Signatures by people who are not pinned are
 ignored.
 
+A second, independent checksum list comes from the **guix.sigs
+attestations**: in the project's
+[`guix.sigs`](https://github.com/bitcoin-core/guix.sigs) repository every
+builder commits their own checksum list for a release, signed by themselves.
+The script fetches the list of each usable builder and checks its signature
+the same way. At least **3** builders must have a validly signed list, and
+if two builders give different hashes for the same file the run fails. A
+file counts as listed when at least 3 builders attest to it.
+
 ### 3. SHA-256
 
 The file's hash must equal its entry in every verified list, and at least
-**1** list must contain it.
+**2** lists must contain it: normally the one from bitcoincore.org and the
+guix.sigs attestations.
 
 ## Configuration
 
@@ -455,20 +466,26 @@ added, thresholds only raised. Differences:
 
 - Default location `~/.config/bitcoin-verify/config.yml`, environment
   variable `BITCOIN_VERIFY_CONFIG`, example file `bitcoin_verify.example.yml`.
-- Sections are `key_sources` and `download_sources`. Locators are `url` and
-  `file` only.
+- Sections are `key_sources`, `download_sources` and `attestation_sources`.
+  Locators are `url` and `file` only.
 - A key source locates one builder's key; placeholders `{builder}` and
   `{fingerprint}`. A download source locates any file of a release, including
   `SHA256SUMS` and `SHA256SUMS.asc`; placeholders `{release}` and `{file}`.
+  An attestation source locates one builder's own checksum list, with the
+  signature at the same location plus `.asc`; placeholders `{release}` and
+  `{builder}`.
 - Thresholds: `min_key_sources` (3), `min_key_source_operators` (2),
-  `min_builder_signatures` (3), `min_checksum_sources` (1).
+  `min_builder_signatures` (3), `min_checksum_sources` (2).
 - The list of builders is not configurable; edit `BUILDERS` in the script.
 
 ## Limitations
 
-- **One real download source:** as long as GitHub carries no files, the
-  checksum list and the file come from bitcoincore.org alone. What protects
-  you is the builders' signatures, not the number of servers.
+- **One real download source:** as long as GitHub carries no files, the file
+  itself comes from bitcoincore.org alone. Its hash is checked against two
+  independently hosted lists (bitcoincore.org and guix.sigs on GitHub), but
+  both rest on the same pinned builders' signatures.
+- **Both lists are needed:** if the guix.sigs repository is unreachable, or
+  fewer than 3 pinned builders have attested there, verification fails.
 - **Pinned builders:** the fingerprints in `BUILDERS` were taken from the
   `guix.sigs` repository and matched the signatures on release 32.1. Confirm
   them through channels outside this script if you can. When builders change
