@@ -17,6 +17,12 @@
 # renamed since it was verified, but it must be unchanged. A download credits
 # each source only once, however often it is verified or confirmed.
 #
+# The list shows two numbers per source. "score" is how many of your
+# confirmed downloads the source checked. "web" (0-100, relative to the top
+# source) is how central it is in your web of trust: sources are linked when
+# they checked the same confirmed download, and a source ranks high when it
+# has agreed often with many sources that rank high themselves.
+#
 # remove takes a source's name as shown in the list, or the id printed below
 # the name when several sources share that name. A removed source starts
 # again from zero: downloads confirmed earlier do not count for it any more.
@@ -38,10 +44,11 @@ def list(store)
     return
   end
 
-  puts format("%5s  %-13s  %-10s  %s", "score", "role", "last", "source")
-  store.sources.sort_by { |id, s| [-s["score"], s["name"], id] }.each do |id, s|
-    puts format("%5d  %-13s  %-10s  %s", s["score"], s["role"], s["last_cleared"].to_s[0, 10], s["name"])
-    puts format("%34s%s", "", id) unless id == s["name"]
+  web = store.web_scores
+  puts format("%5s  %3s  %-13s  %-10s  %s", "score", "web", "role", "last", "source")
+  store.sources.sort_by { |id, s| [-s["score"], -web[id], s["name"], id] }.each do |id, s|
+    puts format("%5d  %3d  %-13s  %-10s  %s", s["score"], web[id], s["role"], s["last_cleared"].to_s[0, 10], s["name"])
+    puts format("%39s%s", "", id) unless id == s["name"]
   end
 end
 

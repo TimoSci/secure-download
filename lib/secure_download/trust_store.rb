@@ -15,7 +15,10 @@ module SecureDownload
   #   sources:   { source_id => { name, role, score, first_cleared, last_cleared } }
   #   downloads: { sha256 => { name, tool, path, verified_at, confirmed_at,
   #                            checked_by: { source_id => { name, role } },
-  #                            credited: [source_id, ...] } }
+  #                            credited: [source_id, ...],
+  #                            revoked: [source_id, ...] } }
+  # "credited" are the sources this download counts for; "revoked" are
+  # sources that were credited and later removed from the list.
   #
   # A source is identified by where it fetches from (see
   # SecureDownload#source_id), not by its display name. Scores are a personal
@@ -26,6 +29,10 @@ module SecureDownload
       ENV["SECURE_DOWNLOAD_TRUST"] ||
         File.join(ENV.fetch("XDG_DATA_HOME", File.expand_path("~/.local/share")), "secure-download", "trust.yml")
     end
+
+    # Weighted PageRank parameters for web_scores.
+    WEB_DAMPING = 0.85
+    WEB_ITERATIONS = 100
 
     attr_reader :path
 
@@ -51,7 +58,7 @@ module SecureDownload
     # Sources that checked this download and have not been credited for it yet.
     def uncredited(sha256)
       download = downloads[sha256] or return {}
-      download["checked_by"].except(*download["credited"])
+      download["checked_by"].except(*download["credited"], *download.fetch("revoked", []))
     end
 
     # Raises the score of every not yet credited source of this download by
@@ -70,6 +77,44 @@ module SecureDownload
       credited
     end
 
+    # How central each source is in the web of trust, as { source_id => 0..100 }
+    # relative to the most central source (100).
+    #
+    # Two sources are linked when both checked the same confirmed download,
+    # i.e. they agreed with each other about something that then worked; the
+    # link gets stronger with every further such download. Each source's
+    # standing is then passed along its links in proportion to their strength
+    # (weighted PageRank), so a source ranks high when it has agreed often
+    # with many sources that rank high themselves. Unlike the plain score,
+    # this depends on who a source agreed with, not just how often.
+    def web_scores
+      ids = sources.keys
+      return {} if ids.empty?
+
+      links = ids.to_h { |id| [id, Hash.new(0)] }
+      downloads.each_value do |download|
+        (download["credited"] & ids).combination(2) do |a, b|
+          links[a][b] += 1
+          links[b][a] += 1
+        end
+      end
+
+      share = 1.0 / ids.size
+      rank = ids.to_h { |id| [id, share] }
+      WEB_ITERATIONS.times do
+        # Standing that is not passed along a link is spread over all sources.
+        unlinked = ids.sum { |id| links[id].empty? ? rank[id] : 0.0 }
+        passed = ids.to_h { |id| [id, ((1 - WEB_DAMPING) + (WEB_DAMPING * unlinked)) * share] }
+        links.each do |from, neighbours|
+          strength = neighbours.values.sum
+          neighbours.each { |to, weight| passed[to] += WEB_DAMPING * rank[from] * weight / strength }
+        end
+        rank = passed
+      end
+      top = rank.values.max
+      rank.transform_values { |r| (100 * r / top).round }
+    end
+
     # Ids of the sources in the list whose id or display name equals the term.
     def find_sources(term) = sources.select { |id, s| id == term || s["name"] == term }.keys
 
@@ -79,6 +124,9 @@ module SecureDownload
     # confirmed from now on count for it again.
     def remove(id)
       entry = sources.delete(id) or return nil
+      downloads.each_value do |download|
+        download["revoked"] = download.fetch("revoked", []) | [id] if download["credited"].delete(id)
+      end
       save
       entry
     end

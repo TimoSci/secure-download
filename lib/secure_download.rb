@@ -154,11 +154,13 @@ module SecureDownload
   # non-configurable sources; it runs between the sources and the thresholds.
   def print_sources(spec, cfg)
     puts "Config file: #{cfg["path"] || "(none, built-in defaults only)"}"
-    scores = begin
-      TrustStore.new.method(:score)
+    scores = web = {}
+    begin
+      store = TrustStore.new
+      scores = store.sources.transform_values { |s| s["score"] }
+      web = store.web_scores
     rescue TrustError => e
       warn_line e.message
-      ->(_id) { 0 }
     end
     spec.sections.each do |section, defaults|
       puts "\n#{section}:"
@@ -168,7 +170,8 @@ module SecureDownload
         loc = locator == "url" ? s["url"] : "#{locator.tr("_", " ")}: #{s[locator]}"
         op = s["operator"] ? " [#{s["operator"]}]" : ""
         req = s["required"] ? " (required)" : ""
-        cleared = (n = scores.call(source_id(spec, s))).positive? ? " cleared #{n}x" : ""
+        id = source_id(spec, s)
+        cleared = scores[id] ? " cleared #{scores[id]}x, web #{web[id]}" : ""
         puts "  - #{s["name"]}#{op}#{req} <#{origin}>#{cleared}\n      #{loc}"
       end
     end

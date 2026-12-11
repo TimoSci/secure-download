@@ -389,10 +389,38 @@ How it works:
   the same site), it lists their ids and you remove by id instead. A removed
   source starts again from zero: downloads you confirmed earlier do not count
   for it any more, only ones you confirm from then on.
+- Removing a source also takes it out of the web score below.
 - If every source that checked a download still has score zero, the script
   prints a warning after `VERIFIED`. The download has passed all checks; the
   warning only tells you that none of those sources has been cleared by you
   before. Expect it on your first runs.
+
+## Web score
+
+Besides the plain score, `trust.rb` shows a **web** score from 0 to 100 for
+each source. It measures how central the source is in your web of trust:
+
+- Two sources are linked when both checked the same confirmed download: they
+  agreed with each other about something that then worked. Every further
+  such download makes the link stronger.
+- Each source's standing is passed along its links in proportion to their
+  strength (weighted PageRank, damping 0.85). A source ranks high when it
+  has agreed often with many sources that rank high themselves.
+- The most central source gets 100 and the others are scaled to it.
+
+```
+score  web  role           last        source
+    2  100  key            2026-12-11  keyserver.ubuntu.com
+    1   57  key            2026-12-11  prysmaticlabs.com
+    1   49  checksum list  2026-12-11  releases.ubuntu.com
+```
+
+The plain score counts how often a source was cleared; the web score also
+depends on who it agreed with. A keyserver used for both Prysm and Ubuntu
+connects the two groups of sources and so ranks above sources that only ever
+appear in one of them. The web score is recomputed from the recorded
+downloads each time, is also shown by `--sources` (`cleared 2x, web 100`),
+and like the plain score never changes how strict a check is.
 
 The list is a YAML file at `~/.local/share/secure-download/trust.yml`
 (`$XDG_DATA_HOME` is honoured; `$SECURE_DOWNLOAD_TRUST` overrides the path).
