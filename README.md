@@ -9,6 +9,7 @@ so that a single compromised or tampered source cannot make a bad file pass.
 | [`ubuntu_verify.rb`](#ubuntu_verifyrb) | Verifies an Ubuntu Server or Desktop ISO you have already downloaded. Downloads nothing but keys and checksum lists. |
 | [`bitcoin_verify.rb`](#bitcoin_verifyrb) | Downloads and/or verifies [Bitcoin Core](https://bitcoincore.org/) release files. |
 | [`electrum_verify.rb`](#electrum_verifyrb) | Downloads and/or verifies [Electrum](https://electrum.org/#download) release files. |
+| [`sparrow_verify.rb`](#sparrow_verifyrb) | Downloads and/or verifies [Sparrow Wallet](https://sparrowwallet.com/download/) release files. |
 
 All are built on `lib/secure_download.rb`, which holds everything they have
 in common: the config file handling, HTTPS-only fetching, the isolated GnuPG
@@ -628,6 +629,118 @@ added, thresholds only raised. Differences:
 - **Overwrites:** a downloaded file replaces any existing file of the same
   name in the output directory.
 
+# sparrow_verify.rb
+
+Downloads and/or verifies release files of
+[Sparrow Wallet](https://sparrowwallet.com/download/). It has the same three
+modes as `bitcoin_verify.rb` and checks a single pinned key like
+`ubuntu_verify.rb`.
+
+## Quick start
+
+```sh
+# List the files of the latest release (or of --release 2.5.7)
+ruby sparrow_verify.rb --list
+
+# Download and verify; the file only lands in the output directory if it passes
+ruby sparrow_verify.rb --dir ~/Downloads Sparrow-2.5.7-aarch64.dmg
+
+# Download only: nothing is checked
+ruby sparrow_verify.rb --download-only sparrowwallet-2.5.7-x86_64.tar.gz
+
+# Verify only: a file already on disk, which is never changed or deleted
+ruby sparrow_verify.rb --verify-only ~/Downloads/Sparrow-2.5.7-aarch64.dmg
+```
+
+The release is taken from the file name (`Sparrow-2.5.7-…`,
+`sparrowwallet_2.5.7-1_…` → `2.5.7`).
+
+## Options
+
+The options are those of [`bitcoin_verify.rb`](#options-2): `--download-only`,
+`--verify-only`, `-r`/`--release`, `-d`/`--dir`, `-f`/`--from`, `-n`/`--name`,
+`-l`/`--list`, `-c`/`--config`, `--no-config` and `--sources`. The config
+environment variable is `SPARROW_VERIFY_CONFIG`. `GITHUB_TOKEN` is used for
+the GitHub API calls. Exit status is `0` only if every file succeeded.
+
+## Download source
+
+One download source is built in: the GitHub releases of
+[`sparrowwallet/sparrow`](https://github.com/sparrowwallet/sparrow/releases),
+which is where <https://sparrowwallet.com/download/> links to. More can be
+added in the config file.
+
+## How it works
+
+Every Sparrow release carries a manifest, `sparrow-VERSION-manifest.txt`,
+with the SHA-256 of each file, and a signature over it made with the
+developer's key. That key is pinned in the script:
+`D4D0D3202FC06849A257B38DE94618334C674B40` (Craig Raw).
+
+### 1. Signing key fingerprint
+
+At least one of the project's own pages must state the pinned fingerprint:
+the download page on sparrowwallet.com or the README of the repository on
+GitHub.
+
+### 2. Public key
+
+The key is fetched from keybase.io (where the project tells users to get
+it), keys.openpgp.org, keyserver.ubuntu.com, pgpkeys.eu and pgp.surf.nl. At
+least **3** sources from **2** operators must serve a key with the pinned
+fingerprint; expired copies do not count.
+
+### 3. Signed manifest
+
+The manifest and its signature are fetched from every download source. Each
+fetched manifest must be validly signed under **every** copy of the key from
+step 2.
+
+### 4. SHA-256
+
+The file's hash must equal its entry in every verified manifest, and the
+SHA-256 that GitHub's API reports for the release file. At least **2** of
+these checksum sources must be available: normally the signed manifest and
+GitHub's digest.
+
+## Configuration
+
+Same rules as for [`prysm_verify.rb`](#configuration): sources can only be
+added, thresholds only raised. Differences:
+
+- Default location `~/.config/sparrow-verify/config.yml`, environment
+  variable `SPARROW_VERIFY_CONFIG`, example file `sparrow_verify.example.yml`.
+- Sections are `key_sources` and `download_sources`. Locators are `url` and
+  `file` only.
+- A key source locates the signing key; placeholder `{fingerprint}`. A
+  download source locates any file of a release, including the manifest and
+  its signature; placeholders `{release}` and `{file}`.
+- Thresholds: `min_key_sources` (3), `min_key_source_operators` (2),
+  `min_checksum_sources` (2).
+
+## Limitations
+
+- **One signer:** everything rests on one developer's key. Unlike Bitcoin
+  Core and Electrum, no second person signs the release.
+- **GitHub twice:** the file, the manifest and the second checksum all come
+  from GitHub. GitHub's digest is not signed; it only shows that GitHub's
+  own record of the file agrees with the signed manifest. What protects you
+  is the signature, made with a key checked against sources GitHub does not
+  control.
+- **GitHub API needed:** if the API is unreachable or rate-limited, the
+  second checksum is missing and verification fails. Set `GITHUB_TOKEN` if
+  you hit the limit.
+- **Pinned key:** the fingerprint was taken from the project's download
+  page and matched the signature on release 2.5.7. Confirm it through
+  channels outside this script if you can. The key expires in 2027 unless
+  the developer extends it.
+- **No operating system signatures:** the Apple and Windows code signatures
+  of the binaries are not checked.
+- **`--download-only` verifies nothing.** Run `--verify-only` on the file
+  before using it.
+- **Overwrites:** a downloaded file replaces any existing file of the same
+  name in the output directory.
+
 # Web of trust
 
 `trust.rb` keeps a personal list of the sources that have checked downloads
@@ -735,8 +848,9 @@ ruby trust.rb remove-key "Alice"
 - `trust.rb` lists these keys in their own section, separate from the
   scores, because they are there on your word and not because they checked
   a download.
-- When a pinned builder (`bitcoin_verify.rb`) or signer
-  (`electrum_verify.rb`) has such a key, the label appears next to them in
+- When a pinned builder (`bitcoin_verify.rb`), signer
+  (`electrum_verify.rb`) or the Sparrow signing key (`sparrow_verify.rb`)
+  has such a key, the label appears next to them in
   `--sources`, in the `trust.rb` list, and in a line after `VERIFIED` when
   their signature counted for the download.
 - Adding a key is your statement, and the script cannot check it. Only add
@@ -759,6 +873,7 @@ still succeeds and prints a warning.
 | `ubuntu_verify.rb` | Verifies a downloaded Ubuntu ISO. |
 | `bitcoin_verify.rb` | Downloads and/or verifies Bitcoin Core release files. |
 | `electrum_verify.rb` | Downloads and/or verifies Electrum release files. |
+| `sparrow_verify.rb` | Downloads and/or verifies Sparrow Wallet release files. |
 | `trust.rb` | Shows the web of trust, confirms downloads and holds the keys of people you know personally. |
 | `lib/secure_download.rb` | Code shared by the scripts. |
 | `lib/secure_download/trust_store.rb` | The web of trust file. |
@@ -766,4 +881,5 @@ still succeeds and prints a warning.
 | `ubuntu_verify.example.yml` | Commented example config for `ubuntu_verify.rb`. |
 | `bitcoin_verify.example.yml` | Commented example config for `bitcoin_verify.rb`. |
 | `electrum_verify.example.yml` | Commented example config for `electrum_verify.rb`. |
+| `sparrow_verify.example.yml` | Commented example config for `sparrow_verify.rb`. |
 | `README.md` | This file. |

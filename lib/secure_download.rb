@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # Shared building blocks for the verification scripts in this directory
-# (prysm_verify.rb, ubuntu_verify.rb, bitcoin_verify.rb, electrum_verify.rb): logging, the additive YAML config,
+# (prysm_verify.rb, ubuntu_verify.rb, bitcoin_verify.rb, electrum_verify.rb, sparrow_verify.rb): logging, the additive YAML config,
 # HTTPS-only fetching, isolated GnuPG keyrings, signature and SHA-256 helpers.
 #
 # A script describes itself with a SecureDownload::Spec, then does
