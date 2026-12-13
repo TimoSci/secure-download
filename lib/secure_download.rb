@@ -441,8 +441,14 @@ module SecureDownload
     ""
   end
 
+  # Text from outside (a key's user id, a name) made safe to print and store:
+  # control characters, which could carry terminal escape sequences, and
+  # invalid bytes become "?".
+  def printable(text) = text.to_s.dup.force_encoding("UTF-8").scrub("?").gsub(/[[:cntrl:]]/, "?")
+
   # Reads the primary keys in a file of PGP public keys without importing
-  # them anywhere. Returns [{ fingerprint:, user_ids:, validity: }];
+  # them anywhere. Returns [{ fingerprint:, user_ids:, validity: }], the user
+  # ids without control characters;
   # validity is GnuPG's letter for the key, "r" revoked, "e" expired.
   def read_public_keys(path)
     Dir.mktmpdir("secure-download-keys") do |home|
@@ -452,7 +458,7 @@ module SecureDownload
         when "pub" then found << { fingerprint: nil, user_ids: [], validity: f[1] }
         when "sub" then found.last[:in_subkey] = true if found.last
         when "fpr" then found.last[:fingerprint] ||= f[9] if found.last && !found.last[:in_subkey]
-        when "uid" then found.last[:user_ids] << f[9].gsub(/\\x(\h\h)/) { $1.hex.chr } if found.last
+        when "uid" then found.last[:user_ids] << printable(f[9].gsub(/\\x(\h\h)/) { $1.hex.chr }) if found.last
         end
       end
     end

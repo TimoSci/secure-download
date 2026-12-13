@@ -168,7 +168,7 @@ def add_key(store, args)
     raise TrustError, "key #{key[:fingerprint]} is REVOKED; not added" if key[:validity] == "r"
 
     warn_line "key #{key[:fingerprint]} has expired" if key[:validity] == "e"
-    label = name || key[:user_ids].first or raise TrustError, "key #{key[:fingerprint]} has no user id; give a NAME"
+    label = (name && printable(name)) || key[:user_ids].first or raise TrustError, "key #{key[:fingerprint]} has no user id; give a NAME"
     store.add_key(key[:fingerprint], name: label, user_ids: key[:user_ids])
     ok "#{label}  [known personally]\n      #{key[:fingerprint]}"
   end
