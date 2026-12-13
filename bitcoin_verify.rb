@@ -227,46 +227,13 @@ end
 # for the builders whose pinned key is served by enough key sources.
 def fetch_builder_keys(cfg, workdir)
   log "[1] Builder keys"
-  usable = BUILDERS.each_with_object({}) do |(builder, fingerprint), result|
-    dir = File.join(workdir, "builder-#{slug(builder)}")
-    FileUtils.mkdir_p(dir)
-    homes = fetch_keyrings(cfg, { builder: builder, fingerprint: fingerprint }, dir, fingerprint, label: builder)
-    result[builder] = { fingerprint: fingerprint, homes: homes }
-  rescue VerificationError => e
-    warn_line "#{builder}: not used (#{e.message})"
-  end
-
+  usable = fetch_signer_keys(cfg, BUILDERS, workdir, var: :builder)
   min = cfg["thresholds"]["min_builder_signatures"]
   if usable.size < min
     raise VerificationError, "only #{usable.size} of #{BUILDERS.size} builder key(s) usable; need #{min}"
   end
 
   usable
-end
-
-# True if the builder's signature over the list is good under enough copies
-# of the builder's key: the same min_key_sources / min_key_source_operators
-# that apply to serving the key. Copies under which the signing key has
-# expired do not count. A wrong signature under any copy is fatal.
-def builder_signed?(cfg, builder, key, sig_paths, sums_path, list_name)
-  status = key[:homes].transform_values do |home|
-    found = sig_paths.map { |sig| signature_status(home, sig, sums_path, key[:fingerprint]) }
-    %i[bad good stale missing].find { |s| found.include?(s) }
-  end
-  if (bad = status.key(:bad))
-    raise VerificationError, "SHA256SUMS from #{list_name} has a BAD signature of #{builder} (key from #{bad})"
-  end
-  return false if status.values.all?(:missing)
-
-  good = status.select { |_, s| s == :good }.keys
-  operators = cfg["key_sources"].select { |s| good.include?(s["name"]) }.map { |s| s["operator"] }.uniq
-  enough = good.size >= cfg["thresholds"]["min_key_sources"] &&
-           operators.size >= cfg["thresholds"]["min_key_source_operators"]
-  unless enough
-    warn_line "#{list_name}: signature of #{builder} not counted; it is good under only #{good.size} key " \
-              "copies from #{operators.size} operator(s)"
-  end
-  enough
 end
 
 # Fetches each usable builder's own signed checksum list from an attestation
@@ -289,7 +256,7 @@ def fetch_attestations(cfg, src, release, builders, workdir)
       next # this builder has not attested to this release here
     end
     fetched += 1
-    next unless builder_signed?(cfg, builder, key, split_signatures("#{sums_path}.asc"), sums_path, name)
+    next unless signer_signed?(cfg, builder, key, split_signatures("#{sums_path}.asc"), sums_path, name)
 
     result[builder] = parse_sha256sums(File.read(sums_path))
   end
@@ -348,7 +315,7 @@ def fetch_download_lists(cfg, release, builders, workdir)
 
     # SHA256SUMS.asc holds one signature per builder.
     sig_paths = split_signatures(sig_path)
-    signers = builders.select { |builder, key| builder_signed?(cfg, builder, key, sig_paths, sums_path, name) }.keys
+    signers = builders.select { |builder, key| signer_signed?(cfg, builder, key, sig_paths, sums_path, "SHA256SUMS from #{name}") }.keys
     if signers.size < min
       raise VerificationError, "SHA256SUMS from #{name} is validly signed by only #{signers.size} pinned " \
                                "builder(s) (#{signers.join(", ")}); need #{min}"

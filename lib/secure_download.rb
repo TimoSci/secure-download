@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # Shared building blocks for the verification scripts in this directory
-# (prysm_verify.rb, ubuntu_verify.rb, bitcoin_verify.rb): logging, the additive YAML config,
+# (prysm_verify.rb, ubuntu_verify.rb, bitcoin_verify.rb, electrum_verify.rb): logging, the additive YAML config,
 # HTTPS-only fetching, isolated GnuPG keyrings, signature and SHA-256 helpers.
 #
 # A script describes itself with a SecureDownload::Spec, then does
@@ -359,6 +359,50 @@ module SecureDownload
 
   def signed_by?(home, sig_path, file, fingerprint)
     signature_status(home, sig_path, file, fingerprint) == :good
+  end
+
+  # For tools that pin several signers: fetches each signer's key from every
+  # key source. signers is { name => fingerprint }; var is the placeholder
+  # that key sources use for the name (e.g. :builder). Returns { name =>
+  # { fingerprint:, homes: { key_source_name => gnupg_home } } } for the
+  # signers whose key is served by enough sources; the others are skipped
+  # with a warning.
+  def fetch_signer_keys(cfg, signers, workdir, var:)
+    signers.each_with_object({}) do |(signer, fingerprint), usable|
+      dir = File.join(workdir, "signer-#{slug(signer)}")
+      FileUtils.mkdir_p(dir)
+      homes = fetch_keyrings(cfg, { var => signer, fingerprint: fingerprint }, dir, fingerprint, label: signer)
+      usable[signer] = { fingerprint: fingerprint, homes: homes }
+    rescue VerificationError => e
+      warn_line "#{signer}: not used (#{e.message})"
+    end
+  end
+
+  # True if one of the detached signatures in sig_paths over file is a good
+  # signature of the signer under enough copies of the signer's key: the same
+  # min_key_sources / min_key_source_operators that apply to serving the key.
+  # key is an entry of fetch_signer_keys. Copies under which the signing key
+  # has expired do not count. A wrong signature under any copy is fatal.
+  # `what` names the signed thing in messages.
+  def signer_signed?(cfg, signer, key, sig_paths, file, what)
+    status = key[:homes].transform_values do |home|
+      found = sig_paths.map { |sig| signature_status(home, sig, file, key[:fingerprint]) }
+      %i[bad good stale missing].find { |s| found.include?(s) }
+    end
+    if (bad = status.key(:bad))
+      raise VerificationError, "#{what} has a BAD signature of #{signer} (key from #{bad})"
+    end
+    return false if status.values.all?(:missing)
+
+    good = status.select { |_, s| s == :good }.keys
+    operators = cfg["key_sources"].select { |s| good.include?(s["name"]) }.map { |s| s["operator"] }.uniq
+    enough = good.size >= cfg["thresholds"]["min_key_sources"] &&
+             operators.size >= cfg["thresholds"]["min_key_source_operators"]
+    unless enough
+      warn_line "#{what}: signature of #{signer} not counted; it is good under only #{good.size} key " \
+                "copies from #{operators.size} operator(s)"
+    end
+    enough
   end
 
   # --- Web of trust -----------------------------------------------------------

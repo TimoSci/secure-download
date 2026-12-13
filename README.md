@@ -8,6 +8,7 @@ so that a single compromised or tampered source cannot make a bad file pass.
 | [`prysm_verify.rb`](#prysm_verifyrb) | Downloads [Prysm](https://github.com/OffchainLabs/prysm) release binaries and verifies them before installing. |
 | [`ubuntu_verify.rb`](#ubuntu_verifyrb) | Verifies an Ubuntu Server or Desktop ISO you have already downloaded. Downloads nothing but keys and checksum lists. |
 | [`bitcoin_verify.rb`](#bitcoin_verifyrb) | Downloads and/or verifies [Bitcoin Core](https://bitcoincore.org/) release files. |
+| [`electrum_verify.rb`](#electrum_verifyrb) | Downloads and/or verifies [Electrum](https://electrum.org/#download) release files. |
 
 All are built on `lib/secure_download.rb`, which holds everything they have
 in common: the config file handling, HTTPS-only fetching, the isolated GnuPG
@@ -498,6 +499,135 @@ added, thresholds only raised. Differences:
 - **Overwrites:** a downloaded file replaces any existing file of the same
   name in the output directory.
 
+# electrum_verify.rb
+
+Downloads and/or verifies release files of the
+[Electrum](https://electrum.org/#download) Bitcoin wallet. It works like
+`bitcoin_verify.rb`, with the same three modes.
+
+## Quick start
+
+```sh
+# List the files of the latest release (or of --release 4.8.4)
+ruby electrum_verify.rb --list
+
+# Download and verify; the file only lands in the output directory if it passes
+ruby electrum_verify.rb --dir ~/Downloads electrum-4.8.4.dmg
+
+# Download only: nothing is checked
+ruby electrum_verify.rb --download-only Electrum-4.8.4.tar.gz
+
+# Verify only: a file already on disk, which is never changed or deleted
+ruby electrum_verify.rb --verify-only ~/Downloads/electrum-4.8.4-x86_64.AppImage
+```
+
+The release is taken from the file name (`electrum-4.8.4-…` → `4.8.4`).
+
+## Options
+
+The options are those of [`bitcoin_verify.rb`](#options-2): `--download-only`,
+`--verify-only`, `-r`/`--release`, `-d`/`--dir`, `-f`/`--from`, `-n`/`--name`,
+`-l`/`--list`, `-c`/`--config`, `--no-config` and `--sources`. The config
+environment variable is `ELECTRUM_VERIFY_CONFIG`. Exit status is `0` only if
+every file succeeded.
+
+## Download source
+
+One download source is built in: `download.electrum.org`, the server behind
+<https://electrum.org/#download>
+(`https://download.electrum.org/{release}/{file}`). The project warns against
+downloading Electrum from anywhere else, and its GitHub repository has no
+releases with files. More can be added in the config file.
+
+## How it works
+
+Electrum publishes **no checksum lists**. Its builds are reproducible, and
+each release file is signed directly by the people who built it. So this
+script checks signatures over the file itself and has no separate hash step.
+
+The signers it trusts are pinned by fingerprint in `SIGNERS` at the top of
+the script:
+
+| Signer | Fingerprint | |
+|---|---|---|
+| `ThomasV` | `6694D8DE7BE8EE5631BED9502BD5824B7F9470E6` | required |
+| `sombernight_releasekey` | `0EEDCFD5CAFB459067349B23CA9EEEC43DF911DC` | required |
+| `Emzy` | `9EDAFF80E080659604F4A76B2EBB056FD847F8A7` | |
+| `felixb_f321x` | `AA0BC6824B397BBA99776E157ED8D82B37192688` | |
+
+### 1. Signer keys
+
+Each signer's key is fetched from every key source: the
+[`pubkeys`](https://github.com/spesmilo/electrum/tree/master/pubkeys)
+directory of the Electrum repository on GitHub (required), keys.openpgp.org,
+keyserver.ubuntu.com, pgpkeys.eu and pgp.surf.nl. As in `bitcoin_verify.rb`,
+a signer is usable only if at least **3** sources from **2** operators serve
+the pinned key; expired copies do not count. Both required signers must be
+usable.
+
+### 2. Signatures
+
+For every file, `download.electrum.org` has `FILE.asc` with the signatures of
+all signers. Some signers also commit theirs to the project's
+[`electrum-signatures`](https://github.com/spesmilo/electrum-signatures)
+repository on GitHub. The script fetches both.
+
+- A signature counts only if it is good under at least 3 copies of the
+  signer's key from 2 operators.
+- A wrong signature of a pinned signer, from any source, fails the run.
+- The file must be signed by **both required signers**. This is the
+  project's own rule: its server only publishes a file once ThomasV and
+  SomberNight have signed it.
+- At least **2** signers in total must have signed.
+
+There is no minimum number of signature sources. A valid signature proves
+the same thing wherever it is hosted; a second source can only add signers
+or expose a wrong signature.
+
+The SHA-256 of a verified file is printed and recorded for the
+[web of trust](#web-of-trust).
+
+## Configuration
+
+Same rules as for [`prysm_verify.rb`](#configuration): sources can only be
+added, thresholds only raised. Differences:
+
+- Default location `~/.config/electrum-verify/config.yml`, environment
+  variable `ELECTRUM_VERIFY_CONFIG`, example file
+  `electrum_verify.example.yml`.
+- Sections are `key_sources`, `download_sources` and `signature_sources`.
+  Locators are `url` and `file` only.
+- A key source locates one signer's key; placeholders `{signer}` and
+  `{fingerprint}`. A download source locates any file of a release, with the
+  signatures at the same location plus `.asc`; placeholders `{release}` and
+  `{file}`. A signature source locates one signer's signature over a file;
+  placeholders `{release}`, `{file}` and `{signer}`.
+- Thresholds: `min_key_sources` (3), `min_key_source_operators` (2),
+  `min_signers` (2).
+- The signers are not configurable; edit `SIGNERS` and `REQUIRED_SIGNERS` in
+  the script.
+
+## Limitations
+
+- **Two signers in practice** (checked for 4.8.4 on 2026-12-12): only the
+  signatures of ThomasV and SomberNight count. The public keyservers serve
+  a copy of Emzy's key whose signing subkey has expired, and felixb_f321x's
+  key is on too few key sources. Both are picked up automatically once the
+  key sources catch up. The `electrum-signatures` repository currently holds
+  signatures of these two signers only, so it adds nothing yet.
+- **Pinned signers:** the fingerprints in `SIGNERS` were taken from the
+  Electrum repository on GitHub and matched the signatures on release 4.8.4.
+  Confirm them through channels outside this script if you can.
+- **One download source:** the file comes from download.electrum.org alone.
+  What protects you is the signatures, made with keys that are checked
+  against sources the download server does not control.
+- **No operating system signatures:** the Apple and Windows code signatures
+  of the binaries are not checked.
+- **`--download-only` verifies nothing.** Run `--verify-only` on the file
+  before using it.
+- **Overwrites:** a downloaded file replaces any existing file of the same
+  name in the output directory.
+
 # Web of trust
 
 `trust.rb` keeps a personal list of the sources that have checked downloads
@@ -589,10 +719,12 @@ still succeeds and prints a warning.
 | `prysm_verify.rb` | Downloads and verifies Prysm binaries. |
 | `ubuntu_verify.rb` | Verifies a downloaded Ubuntu ISO. |
 | `bitcoin_verify.rb` | Downloads and/or verifies Bitcoin Core release files. |
+| `electrum_verify.rb` | Downloads and/or verifies Electrum release files. |
 | `trust.rb` | Shows the web of trust and confirms downloads. |
 | `lib/secure_download.rb` | Code shared by the scripts. |
 | `lib/secure_download/trust_store.rb` | The web of trust file. |
 | `prysm_verify.example.yml` | Commented example config for `prysm_verify.rb`. |
 | `ubuntu_verify.example.yml` | Commented example config for `ubuntu_verify.rb`. |
 | `bitcoin_verify.example.yml` | Commented example config for `bitcoin_verify.rb`. |
+| `electrum_verify.example.yml` | Commented example config for `electrum_verify.rb`. |
 | `README.md` | This file. |
