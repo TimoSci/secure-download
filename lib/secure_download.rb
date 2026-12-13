@@ -13,6 +13,7 @@ require "digest"
 require "fileutils"
 require "net/http"
 require "open3"
+require "tmpdir"
 require "uri"
 require "yaml"
 require_relative "secure_download/trust_store"
@@ -429,6 +430,34 @@ module SecureDownload
     cfg[section].select { |s| names.include?(s["name"]) }.map { |s| checker(source_id(spec, s), s["name"], role) }
   end
 
+  # " [known personally: NAME]" if the user added the key with this
+  # fingerprint to the trust list as known personally (`trust.rb add-key`),
+  # else "". For labelling pinned signers in listings.
+  def personal_note(fingerprint)
+    @personal_keys ||= TrustStore.new.keys
+    name = @personal_keys.dig(fingerprint, "name")
+    name ? " [known personally: #{name}]" : ""
+  rescue TrustError
+    ""
+  end
+
+  # Reads the primary keys in a file of PGP public keys without importing
+  # them anywhere. Returns [{ fingerprint:, user_ids:, validity: }];
+  # validity is GnuPG's letter for the key, "r" revoked, "e" expired.
+  def read_public_keys(path)
+    Dir.mktmpdir("secure-download-keys") do |home|
+      out, = gpg(home, "--show-keys", "--with-colons", path)
+      out.lines.map { |l| l.chomp.split(":") }.each_with_object([]) do |f, found|
+        case f[0]
+        when "pub" then found << { fingerprint: nil, user_ids: [], validity: f[1] }
+        when "sub" then found.last[:in_subkey] = true if found.last
+        when "fpr" then found.last[:fingerprint] ||= f[9] if found.last && !found.last[:in_subkey]
+        when "uid" then found.last[:user_ids] << f[9].gsub(/\\x(\h\h)/) { $1.hex.chr } if found.last
+        end
+      end
+    end
+  end
+
   # Remembers a verified download and the sources that checked it, so that
   # `trust.rb confirm` can credit them later. Warns when every one of those
   # sources still has score zero, i.e. the result rests entirely on sources
@@ -442,6 +471,8 @@ module SecureDownload
       warn_line "none of the #{checkers.size} sources that checked this download has a score in your " \
                 "web of trust yet"
     end
+    known = checkers.filter_map { |c| (who = store.known_personally(c["id"])) && "#{c["name"]} (#{who})" }
+    ok "signed with keys of people you know personally: #{known.join(", ")}" unless known.empty?
     pending = store.uncredited(sha256).size
     if pending.zero?
       log "  You already confirmed this download; all #{checkers.size} sources are credited for it."

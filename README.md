@@ -648,6 +648,9 @@ ruby trust.rb pending    # verified downloads you have not confirmed yet
 
 # A source lost your trust: drop it and its score
 ruby trust.rb remove pgpkeys.eu
+
+# Someone you know personally gave you their PGP key
+ruby trust.rb add-key ~/keys/alice.asc "Alice (met at the meetup)"
 ```
 
 How it works:
@@ -707,6 +710,42 @@ appear in one of them. The web score is recomputed from the recorded
 downloads each time, is also shown by `--sources` (`cleared 2x, web 100`),
 and like the plain score never changes how strict a check is.
 
+## Keys of people you know personally
+
+You can add the PGP key of someone you know personally to the list by hand.
+It is always shown with the label **known personally**.
+
+```sh
+# From a file with the public key; the name defaults to the key's first user id
+ruby trust.rb add-key ~/keys/alice.asc
+ruby trust.rb add-key ~/keys/alice.asc "Alice (met at the meetup)"
+
+# From a fingerprint you checked with the person; a name is required
+ruby trust.rb add-key "E777 299F C265 DD04 7930 70EB 944D 35F9 AC3D B76A" "Alice"
+
+# Take it out again, by name or fingerprint
+ruby trust.rb remove-key "Alice"
+```
+
+- A fingerprint may be typed or pasted with white space in it (spaces, tabs,
+  the non-breaking spaces of a web page), quoted or not, with or without a
+  leading `0x`.
+- Only the fingerprint, your name for the person and the key's user ids are
+  stored, not the key itself. A revoked key is refused.
+- `trust.rb` lists these keys in their own section, separate from the
+  scores, because they are there on your word and not because they checked
+  a download.
+- When a pinned builder (`bitcoin_verify.rb`) or signer
+  (`electrum_verify.rb`) has such a key, the label appears next to them in
+  `--sources`, in the `trust.rb` list, and in a line after `VERIFIED` when
+  their signature counted for the download.
+- Adding a key is your statement, and the script cannot check it. Only add
+  a key you got from the person, or whose fingerprint you compared with
+  them.
+- Like the scores, the label is information for you: **it does not make any
+  check less strict**, and it does not make the scripts accept signatures of
+  keys that are not pinned in them.
+
 The list is a YAML file at `~/.local/share/secure-download/trust.yml`
 (`$XDG_DATA_HOME` is honoured; `$SECURE_DOWNLOAD_TRUST` overrides the path).
 If the list cannot be read or written, verification
@@ -720,7 +759,7 @@ still succeeds and prints a warning.
 | `ubuntu_verify.rb` | Verifies a downloaded Ubuntu ISO. |
 | `bitcoin_verify.rb` | Downloads and/or verifies Bitcoin Core release files. |
 | `electrum_verify.rb` | Downloads and/or verifies Electrum release files. |
-| `trust.rb` | Shows the web of trust and confirms downloads. |
+| `trust.rb` | Shows the web of trust, confirms downloads and holds the keys of people you know personally. |
 | `lib/secure_download.rb` | Code shared by the scripts. |
 | `lib/secure_download/trust_store.rb` | The web of trust file. |
 | `prysm_verify.example.yml` | Commented example config for `prysm_verify.rb`. |

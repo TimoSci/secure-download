@@ -17,8 +17,10 @@ module SecureDownload
   #                            checked_by: { source_id => { name, role } },
   #                            credited: [source_id, ...],
   #                            revoked: [source_id, ...] } }
+  #   keys:      { fingerprint => { name, user_ids, added_at } }
   # "credited" are the sources this download counts for; "revoked" are
-  # sources that were credited and later removed from the list.
+  # sources that were credited and later removed from the list. "keys" are
+  # PGP keys of people the user knows personally, added by hand.
   #
   # A source is identified by where it fetches from (see
   # SecureDownload#source_id), not by its display name. Scores are a personal
@@ -43,7 +45,32 @@ module SecureDownload
 
     def sources = @data["sources"]
     def downloads = @data["downloads"]
+    def keys = @data["keys"]
     def score(id) = sources.dig(id, "score") || 0
+
+    # Marks a PGP key as belonging to someone the user knows personally.
+    # Adding a key again updates its name and user ids. Returns the entry.
+    def add_key(fingerprint, name:, user_ids:)
+      entry = keys[fingerprint] ||= { "added_at" => now }
+      entry.merge!("name" => name, "user_ids" => user_ids)
+      save
+      entry
+    end
+
+    # Fingerprints of the personally known keys whose fingerprint or name
+    # equals the term.
+    def find_keys(term) = keys.select { |fpr, k| fpr == term.delete(" ").upcase || k["name"] == term }.keys
+
+    # Returns the removed entry, or nil if there is no key with this fingerprint.
+    def remove_key(fingerprint)
+      entry = keys.delete(fingerprint) or return nil
+      save
+      entry
+    end
+
+    # The name under which the user knows the owner of a signer's key
+    # personally, or nil. Signers have ids of the form "openpgp:FINGERPRINT".
+    def known_personally(id) = keys.dig(id.to_s.delete_prefix("openpgp:"), "name")
 
     # Remembers that the file with this hash passed verification and which
     # sources (checkers: [{ "id", "name", "role" }]) took part. Verifying the
@@ -138,10 +165,11 @@ module SecureDownload
     def load
       data = File.exist?(path) ? YAML.safe_load_file(path) : {}
       data ||= {}
-      valid = data.is_a?(Hash) && (data.keys - %w[sources downloads]).empty? && data.values.all?(Hash)
+      valid = data.is_a?(Hash) && (data.keys - %w[sources downloads keys]).empty? && data.values.all?(Hash)
       raise TrustError, "#{path}: not a trust list written by secure-download" unless valid
 
-      { "sources" => data.fetch("sources", {}), "downloads" => data.fetch("downloads", {}) }
+      { "sources" => data.fetch("sources", {}), "downloads" => data.fetch("downloads", {}),
+        "keys" => data.fetch("keys", {}) }
     rescue Psych::Exception => e
       raise TrustError, "#{path}: #{e.message}"
     end

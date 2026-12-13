@@ -448,7 +448,7 @@ cfg = config_from_options(SPEC, opts)
 if opts[:sources]
   print_sources(SPEC, cfg) do
     puts "\nbuilders (built in):"
-    BUILDERS.each { |builder, fingerprint| puts "  - #{builder}\n      #{fingerprint}" }
+    BUILDERS.each { |builder, fpr| puts "  - #{builder}#{personal_note(fpr)}\n      #{fpr}" }
   end
   exit 0
 end

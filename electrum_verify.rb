@@ -405,7 +405,8 @@ if opts[:sources]
   print_sources(SPEC, cfg) do
     puts "\nsigners (built in):"
     SIGNERS.each do |signer, fingerprint|
-      puts "  - #{signer}#{REQUIRED_SIGNERS.include?(signer) ? " (required)" : ""}\n      #{fingerprint}"
+      required = REQUIRED_SIGNERS.include?(signer) ? " (required)" : ""
+      puts "  - #{signer}#{required}#{personal_note(fingerprint)}\n      #{fingerprint}"
     end
   end
   exit 0
