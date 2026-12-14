@@ -10,6 +10,7 @@ so that a single compromised or tampered source cannot make a bad file pass.
 | [`bitcoin_verify.rb`](#bitcoin_verifyrb) | Downloads and/or verifies [Bitcoin Core](https://bitcoincore.org/) release files. |
 | [`electrum_verify.rb`](#electrum_verifyrb) | Downloads and/or verifies [Electrum](https://electrum.org/#download) release files. |
 | [`sparrow_verify.rb`](#sparrow_verifyrb) | Downloads and/or verifies [Sparrow Wallet](https://sparrowwallet.com/download/) release files. |
+| [`trezor_verify.rb`](#trezor_verifyrb) | Downloads and/or verifies [Trezor Suite](https://trezor.io/trezor-suite) desktop app files. |
 
 All are built on `lib/secure_download.rb`, which holds everything they have
 in common: the config file handling, HTTPS-only fetching, the isolated GnuPG
@@ -741,6 +742,120 @@ added, thresholds only raised. Differences:
 - **Overwrites:** a downloaded file replaces any existing file of the same
   name in the output directory.
 
+# trezor_verify.rb
+
+Downloads and/or verifies the desktop app files of
+[Trezor Suite](https://trezor.io/trezor-suite). It has the same three modes
+as `bitcoin_verify.rb` and checks a single pinned key like
+`sparrow_verify.rb`.
+
+## Quick start
+
+```sh
+# List the files of the latest release (or of --release 26.11.2)
+ruby trezor_verify.rb --list
+
+# Download and verify; the file only lands in the output directory if it passes
+ruby trezor_verify.rb --dir ~/Downloads Trezor-Suite-26.11.2-mac-arm64.dmg
+
+# Download only: nothing is checked
+ruby trezor_verify.rb --download-only Trezor-Suite-26.11.2-linux-x86_64.AppImage
+
+# Verify only: a file already on disk, which is never changed or deleted
+ruby trezor_verify.rb --verify-only ~/Downloads/Trezor-Suite-26.11.2-mac-arm64.dmg
+```
+
+The release is taken from the file name (`Trezor-Suite-26.11.2-…` →
+`26.11.2`).
+
+## Options
+
+The options are those of [`bitcoin_verify.rb`](#options-2): `--download-only`,
+`--verify-only`, `-r`/`--release`, `-d`/`--dir`, `-f`/`--from`, `-n`/`--name`,
+`-l`/`--list`, `-c`/`--config`, `--no-config` and `--sources`. The config
+environment variable is `TREZOR_VERIFY_CONFIG`. `GITHUB_TOKEN` is used for
+the GitHub API calls. Exit status is `0` only if every file succeeded.
+
+## Download sources
+
+Two download sources are built in:
+
+| Name | Files come from |
+|---|---|
+| `data.trezor.io` | `https://data.trezor.io/suite/releases/desktop/v{release}/`, which <https://trezor.io/trezor-suite> downloads from |
+| `github.com/trezor/trezor-suite` | `https://github.com/trezor/trezor-suite/releases/download/v{release}/` |
+
+A file is downloaded from the first source that has it, or from the one
+named with `--from`. Both are asked for the signature.
+
+## How it works
+
+Every Trezor Suite desktop file has a detached signature, `FILE.asc`, made
+with the "SatoshiLabs 2021 Signing Key". That key is pinned in the script:
+`EB483B26B078A4AA1B6F425EE21B6950A2ECB65C`. Trezor publishes no signed
+checksum list.
+
+### 1. Signing key fingerprint
+
+Trezor's guide on verifying Trezor Suite, on trezor.io, must state the
+pinned fingerprint.
+
+### 2. Public key
+
+The key is fetched from trezor.io, Trezor's `webwallet-data` repository on
+GitHub, keys.openpgp.org, keyserver.ubuntu.com, pgpkeys.eu and pgp.surf.nl.
+At least **3** sources from **2** operators must serve a key with the pinned
+fingerprint; expired copies do not count.
+
+### 3. Signatures
+
+`FILE.asc` is fetched from every download source. At least **2** sources
+must have it, and every fetched signature must be good under **every** copy
+of the key from step 2.
+
+### 4. SHA-256
+
+The file's hash must equal the SHA-256 that GitHub's API reports for the
+release file. This digest is not signed, so it is an extra check only: if
+the API is unreachable or rate-limited, the step is skipped with a warning
+and the file can still be verified by its signatures.
+
+## Configuration
+
+Same rules as for [`prysm_verify.rb`](#configuration): sources can only be
+added, thresholds only raised. Differences:
+
+- Default location `~/.config/trezor-verify/config.yml`, environment
+  variable `TREZOR_VERIFY_CONFIG`, example file `trezor_verify.example.yml`.
+- Sections are `key_sources` and `download_sources`. Locators are `url` and
+  `file` only.
+- A key source locates the signing key; placeholder `{fingerprint}`. A
+  download source locates any file of a release, with the signature at the
+  same location plus `.asc`; placeholders `{release}` and `{file}`.
+- Thresholds: `min_key_sources` (3), `min_key_source_operators` (2),
+  `min_signature_sources` (2).
+
+## Limitations
+
+- **One key, one company:** everything rests on SatoshiLabs' signing key.
+  Nobody outside the company signs the release.
+- **One fingerprint page:** only one Trezor page stating the fingerprint is
+  built in. If Trezor moves it, step 1 fails until `FINGERPRINT_ANCHORS` in
+  the script is updated.
+- **Same signature twice:** data.trezor.io and GitHub hold the same
+  signature. Asking both shows they agree; it does not add a second signer.
+- **Pinned key:** the fingerprint was taken from Trezor's guide and matched
+  the signature on release 26.11.2. Confirm it through channels outside
+  this script if you can. If Trezor moves to a new signing key, the script
+  must be updated.
+- **Desktop app only:** the mobile apps and device firmware are not covered.
+- **No operating system signatures:** the Apple and Windows code signatures
+  of the binaries are not checked.
+- **`--download-only` verifies nothing.** Run `--verify-only` on the file
+  before using it.
+- **Overwrites:** a downloaded file replaces any existing file of the same
+  name in the output directory.
+
 # Web of trust
 
 `trust.rb` keeps a personal list of the sources that have checked downloads
@@ -849,8 +964,8 @@ ruby trust.rb remove-key "Alice"
   scores, because they are there on your word and not because they checked
   a download.
 - When a pinned builder (`bitcoin_verify.rb`), signer
-  (`electrum_verify.rb`) or the Sparrow signing key (`sparrow_verify.rb`)
-  has such a key, the label appears next to them in
+  (`electrum_verify.rb`) or the signing key of `sparrow_verify.rb` or
+  `trezor_verify.rb` has such a key, the label appears next to them in
   `--sources`, in the `trust.rb` list, and in a line after `VERIFIED` when
   their signature counted for the download.
 - Adding a key is your statement, and the script cannot check it. Only add
@@ -874,6 +989,7 @@ still succeeds and prints a warning.
 | `bitcoin_verify.rb` | Downloads and/or verifies Bitcoin Core release files. |
 | `electrum_verify.rb` | Downloads and/or verifies Electrum release files. |
 | `sparrow_verify.rb` | Downloads and/or verifies Sparrow Wallet release files. |
+| `trezor_verify.rb` | Downloads and/or verifies Trezor Suite desktop app files. |
 | `trust.rb` | Shows the web of trust, confirms downloads and holds the keys of people you know personally. |
 | `lib/secure_download.rb` | Code shared by the scripts. |
 | `lib/secure_download/trust_store.rb` | The web of trust file. |
@@ -882,4 +998,5 @@ still succeeds and prints a warning.
 | `bitcoin_verify.example.yml` | Commented example config for `bitcoin_verify.rb`. |
 | `electrum_verify.example.yml` | Commented example config for `electrum_verify.rb`. |
 | `sparrow_verify.example.yml` | Commented example config for `sparrow_verify.rb`. |
+| `trezor_verify.example.yml` | Commented example config for `trezor_verify.rb`. |
 | `README.md` | This file. |
