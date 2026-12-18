@@ -1,0 +1,37 @@
+# Extra sources for bitbox_verify.rb.
+#
+# Copy to ~/.config/bitbox-verify/config.yml (or pass --config PATH, or set
+# BITBOX_VERIFY_CONFIG). Everything here is ADDED to the built-in default
+# sources; defaults cannot be removed and thresholds can only be raised.
+# Run `ruby bitbox_verify.rb --sources` to see the effective configuration.
+#
+# Each source has a unique "name" and exactly one of:
+#   url:   HTTPS URL
+#   file:  local path (~ is expanded)
+# Optional "required: true" makes the run fail if that source is unavailable
+# (by default unavailable sources are skipped with a warning).
+
+key_sources:
+  # A key source locates the signing key. Placeholder: {fingerprint}.
+  # Key sources need an "operator". Sources with the same operator count once
+  # towards min_key_source_operators, so label them honestly.
+  - name: my-offline-copy
+    operator: me
+    file: ~/keys/shiftcrypto-security.asc
+  # - name: keys.mailvelope.com
+  #   operator: mailvelope
+  #   url: https://keys.mailvelope.com/api/v1/key?fingerprint={fingerprint}
+
+download_sources: []
+  # A download source locates any file of a release; the signature over a
+  # file is fetched from the same location with ".asc" appended.
+  # Placeholders: {release} (e.g. 4.53.0) and {file}.
+  # Files are downloaded from the first source that has them, built-in
+  # sources first; use --from NAME to pick one. Every source that has a
+  # signature must have a valid one.
+  # - name: my-mirror
+  #   url: https://mirror.example.org/bitboxapp/v{release}/{file}
+
+thresholds:
+  # Built-in minimums: min_key_sources 3, min_key_source_operators 2
+  min_key_sources: 4

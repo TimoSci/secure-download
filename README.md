@@ -11,6 +11,7 @@ so that a single compromised or tampered source cannot make a bad file pass.
 | [`electrum_verify.rb`](#electrum_verifyrb) | Downloads and/or verifies [Electrum](https://electrum.org/#download) release files. |
 | [`sparrow_verify.rb`](#sparrow_verifyrb) | Downloads and/or verifies [Sparrow Wallet](https://sparrowwallet.com/download/) release files. |
 | [`trezor_verify.rb`](#trezor_verifyrb) | Downloads and/or verifies [Trezor Suite](https://trezor.io/trezor-suite) desktop app files. |
+| [`bitbox_verify.rb`](#bitbox_verifyrb) | Downloads and/or verifies [BitBoxApp](https://bitbox.swiss/app/) release files. |
 
 All are built on `lib/secure_download.rb`, which holds everything they have
 in common: the config file handling, HTTPS-only fetching, the isolated GnuPG
@@ -856,6 +857,123 @@ added, thresholds only raised. Differences:
 - **Overwrites:** a downloaded file replaces any existing file of the same
   name in the output directory.
 
+# bitbox_verify.rb
+
+Downloads and/or verifies release files of the
+[BitBoxApp](https://bitbox.swiss/app/). It has the same three modes as
+`bitcoin_verify.rb` and checks a single pinned key like `trezor_verify.rb`.
+
+## Quick start
+
+```sh
+# List the files of the latest release (or of --release 4.53.0)
+ruby bitbox_verify.rb --list
+
+# Download and verify; the file only lands in the output directory if it passes
+ruby bitbox_verify.rb --dir ~/Downloads BitBox-4.53.0-macOS.dmg
+
+# Download only: nothing is checked
+ruby bitbox_verify.rb --download-only BitBox-4.53.0-x86_64.AppImage
+
+# Verify only: a file already on disk, which is never changed or deleted
+ruby bitbox_verify.rb --verify-only ~/Downloads/BitBox-4.53.0-macOS.dmg
+```
+
+The release is taken from the file name (`BitBox-4.53.0-…`,
+`bitbox_4.53.0_…` → `4.53.0`).
+
+Some releases are updates for one platform only. `--list` then prints two
+releases: the latest one on GitHub and the one the app's own update check
+offers.
+
+## Options
+
+The options are those of [`bitcoin_verify.rb`](#options-2): `--download-only`,
+`--verify-only`, `-r`/`--release`, `-d`/`--dir`, `-f`/`--from`, `-n`/`--name`,
+`-l`/`--list`, `-c`/`--config`, `--no-config` and `--sources`. The config
+environment variable is `BITBOX_VERIFY_CONFIG`. `GITHUB_TOKEN` is used for
+the GitHub API calls. Exit status is `0` only if every file succeeded.
+
+## Download source
+
+One download source is built in: the GitHub releases of
+[`BitBoxSwiss/bitbox-wallet-app`](https://github.com/BitBoxSwiss/bitbox-wallet-app/releases),
+which is where <https://bitbox.swiss/download/> links to. More can be added
+in the config file.
+
+## How it works
+
+Every BitBoxApp release file has a detached signature, `FILE.asc`, made with
+the "ShiftCrypto Security" key. That key is pinned in the script:
+`DD09E41309750EBFAE0DEF63509249B068D215AE`. BitBox publishes no signed
+checksum list.
+
+### 1. Signing key fingerprint
+
+At least one of BitBox's own pages must state the pinned fingerprint: the
+support article on verifying the BitBoxApp or the release notes on GitHub.
+
+### 2. Public key
+
+The key is fetched from bitbox.swiss, keys.openpgp.org,
+keyserver.ubuntu.com, pgpkeys.eu and pgp.surf.nl. At least **3** sources
+from **2** operators must serve a key with the pinned fingerprint; expired
+copies do not count.
+
+### 3. Signature
+
+`FILE.asc` is fetched from every download source. At least one must have
+it, and every fetched signature must be good under **every** copy of the key
+from step 2.
+
+### 4. SHA-256
+
+The file's hash must equal the SHA-256 that GitHub's API reports for the
+release file. This digest is not signed, so it is an extra check only: if
+the API is unreachable or rate-limited, the step is skipped with a warning
+and the file can still be verified by its signature.
+
+## Configuration
+
+Same rules as for [`prysm_verify.rb`](#configuration): sources can only be
+added, thresholds only raised. Differences:
+
+- Default location `~/.config/bitbox-verify/config.yml`, environment
+  variable `BITBOX_VERIFY_CONFIG`, example file `bitbox_verify.example.yml`.
+- Sections are `key_sources` and `download_sources`. Locators are `url` and
+  `file` only.
+- A key source locates the signing key; placeholder `{fingerprint}`. A
+  download source locates any file of a release, with the signature at the
+  same location plus `.asc`; placeholders `{release}` and `{file}`.
+- Thresholds: `min_key_sources` (3), `min_key_source_operators` (2).
+
+## Limitations
+
+- **One key, one company:** everything rests on the company's signing key.
+  Nobody outside the company signs the release.
+- **No spare key source:** only three of the built-in key sources have the
+  key today, and three are required. If one of bitbox.swiss,
+  keys.openpgp.org or keyserver.ubuntu.com is down, verification fails
+  until it is back or you add a key source in the config file.
+- **GitHub twice:** the file, its signature and the SHA-256 all come from
+  GitHub. What protects you is the signature, made with a key checked
+  against sources GitHub does not control.
+- **bitbox.swiss pages are not read:** the site turns scripts away with a
+  browser check, so the download page is not used to confirm the
+  fingerprint. The key file on bitbox.swiss is reachable.
+- **Pinned key:** the fingerprint was taken from BitBox's release notes and
+  matched the signatures on releases 4.53.0 and 4.53.1. Confirm it through
+  channels outside this script if you can. If BitBox moves to a new signing
+  key, the script must be updated.
+- **App only:** device firmware is not covered. The Android APK on GitHub
+  is signed the same way and can be checked.
+- **No operating system signatures:** the Apple and Windows code signatures
+  of the binaries are not checked.
+- **`--download-only` verifies nothing.** Run `--verify-only` on the file
+  before using it.
+- **Overwrites:** a downloaded file replaces any existing file of the same
+  name in the output directory.
+
 # Web of trust
 
 `trust.rb` keeps a personal list of the sources that have checked downloads
@@ -964,8 +1082,8 @@ ruby trust.rb remove-key "Alice"
   scores, because they are there on your word and not because they checked
   a download.
 - When a pinned builder (`bitcoin_verify.rb`), signer
-  (`electrum_verify.rb`) or the signing key of `sparrow_verify.rb` or
-  `trezor_verify.rb` has such a key, the label appears next to them in
+  (`electrum_verify.rb`) or the signing key of `sparrow_verify.rb`,
+  `trezor_verify.rb` or `bitbox_verify.rb` has such a key, the label appears next to them in
   `--sources`, in the `trust.rb` list, and in a line after `VERIFIED` when
   their signature counted for the download.
 - Adding a key is your statement, and the script cannot check it. Only add
@@ -990,6 +1108,7 @@ still succeeds and prints a warning.
 | `electrum_verify.rb` | Downloads and/or verifies Electrum release files. |
 | `sparrow_verify.rb` | Downloads and/or verifies Sparrow Wallet release files. |
 | `trezor_verify.rb` | Downloads and/or verifies Trezor Suite desktop app files. |
+| `bitbox_verify.rb` | Downloads and/or verifies BitBoxApp release files. |
 | `trust.rb` | Shows the web of trust, confirms downloads and holds the keys of people you know personally. |
 | `lib/secure_download.rb` | Code shared by the scripts. |
 | `lib/secure_download/trust_store.rb` | The web of trust file. |
@@ -999,4 +1118,5 @@ still succeeds and prints a warning.
 | `electrum_verify.example.yml` | Commented example config for `electrum_verify.rb`. |
 | `sparrow_verify.example.yml` | Commented example config for `sparrow_verify.rb`. |
 | `trezor_verify.example.yml` | Commented example config for `trezor_verify.rb`. |
+| `bitbox_verify.example.yml` | Commented example config for `bitbox_verify.rb`. |
 | `README.md` | This file. |

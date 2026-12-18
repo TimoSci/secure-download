@@ -4,7 +4,7 @@
 # Your personal web of trust for the verification scripts in this directory.
 #
 # prysm_verify.rb, ubuntu_verify.rb, bitcoin_verify.rb, electrum_verify.rb,
-# sparrow_verify.rb and trezor_verify.rb
+# sparrow_verify.rb, trezor_verify.rb and bitbox_verify.rb
 # record every download they verify,
 # together with the sources that checked it (fingerprint pages, key sources,
 # signature and checksum sources). After you have tried a download and found
